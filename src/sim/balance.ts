@@ -4,6 +4,7 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
+import { validateBalance } from './balance-schema';
 
 export type ItemId =
   | 'lua_mi'
@@ -241,11 +242,16 @@ export interface Balance {
   cash_flow: CashFlowDef;
 }
 
-const BALANCE_PATH = path.join(__dirname, '..', '..', 'data', 'balance.json');
+export const DEFAULT_BALANCE_PATH = path.join(__dirname, '..', '..', 'data', 'balance.json');
 
-export function loadBalance(): Balance {
-  const raw = fs.readFileSync(BALANCE_PATH, 'utf8');
-  return JSON.parse(raw) as Balance;
+export function loadBalance(balancePath: string = DEFAULT_BALANCE_PATH): Balance {
+  const raw = fs.readFileSync(balancePath, 'utf8');
+  const data: unknown = JSON.parse(raw);
+  const errors = validateBalance(data);
+  if (errors.length > 0) {
+    throw new Error('balance.json is invalid:\n' + errors.join('\n'));
+  }
+  return data as Balance;
 }
 
 export const BALANCE: Balance = loadBalance();
