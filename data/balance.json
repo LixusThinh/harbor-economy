@@ -7,7 +7,8 @@
     "capacity": 50,
     "speed_tiles_per_tick": 1,
     "port_distance_ticks": 300,
-    "upkeep_per_tick": 2,
+    "round_trip_ticks": 600,
+    "upkeep_per_tick": 0.5,
     "buy_cost": 5000
   },
 
@@ -19,62 +20,66 @@
     {"ratio": 0.5,   "m": 1.5},
     {"ratio": 1.0,   "m": 1.0},
     {"ratio": 2.0,   "m": 0.7},
-    {"ratio": 9999,  "m": 0.4}
+    {"ratio": 3.0,   "m": 0.4}
   ],
   "m_min": 0.4,
   "m_max": 2.0,
   "price_smooth_alpha": 0.1,
+  "ratio_max": 3.0,
 
   "slippage_window_ticks": 300,
   "slippage_sell_min_factor": 0.5,
   "slippage_buy_max_factor": 1.5,
 
   "items": [
-    {"id": "lua_mi",  "name": "Lúa mì",   "p_base": 4,  "demand_baseline": 0.5,  "consumable": false, "decay": 0.005, "default_sref": 2000},
-    {"id": "bot_mi",  "name": "Bột mì",   "p_base": 8,  "demand_baseline": 0,    "consumable": false, "decay": 0,      "default_sref": 1000},
-    {"id": "banh_mi", "name": "Bánh mì",  "p_base": 20, "demand_baseline": 1.0,  "consumable": true,  "decay": 0,      "default_sref": 0},
-    {"id": "go",      "name": "Gỗ",       "p_base": 5,  "demand_baseline": 0.3,  "consumable": false, "decay": 0,      "default_sref": 1500},
-    {"id": "van_go",  "name": "Ván gỗ",   "p_base": 12, "demand_baseline": 0.4,  "consumable": false, "decay": 0,      "default_sref": 1000},
-    {"id": "ca",      "name": "Cá",       "p_base": 10, "demand_baseline": 0.8,  "consumable": true,  "decay": 0.005, "default_sref": 0},
-    {"id": "bong",    "name": "Bông",     "p_base": 8,  "demand_baseline": 0,    "consumable": false, "decay": 0.005, "default_sref": 1200},
-    {"id": "vai",     "name": "Vải",      "p_base": 25, "demand_baseline": 0.5,  "consumable": true,  "decay": 0,      "default_sref": 0},
-    {"id": "mia",     "name": "Mía",      "p_base": 6,  "demand_baseline": 0,    "consumable": false, "decay": 0.005, "default_sref": 1000},
-    {"id": "rum",     "name": "Rum",      "p_base": 35, "demand_baseline": 0.6,  "consumable": true,  "decay": 0,      "default_sref": 0}
+    {"id": "lua_mi",  "name": "Lúa mì",   "p_base": 4,  "demand_baseline": 0.5,  "decay": 0.005, "default_sref": 2000},
+    {"id": "bot_mi",  "name": "Bột mì",   "p_base": 8,  "demand_baseline": 0,    "decay": 0,      "default_sref": 1000},
+    {"id": "banh_mi", "name": "Bánh mì",  "p_base": 20, "demand_baseline": 1.0,  "decay": 0,      "default_sref": 0},
+    {"id": "go",      "name": "Gỗ",       "p_base": 5,  "demand_baseline": 0.3,  "decay": 0,      "default_sref": 1500},
+    {"id": "van_go",  "name": "Ván gỗ",   "p_base": 12, "demand_baseline": 0.4,  "decay": 0,      "default_sref": 1000},
+    {"id": "ca",      "name": "Cá",       "p_base": 10, "demand_baseline": 0.8,  "decay": 0.005, "default_sref": 0},
+    {"id": "bong",    "name": "Bông",     "p_base": 8,  "demand_baseline": 0,    "decay": 0.005, "default_sref": 1200},
+    {"id": "vai",     "name": "Vải",      "p_base": 25, "demand_baseline": 0.5,  "decay": 0,      "default_sref": 0},
+    {"id": "mia",     "name": "Mía",      "p_base": 6,  "demand_baseline": 0,    "decay": 0.005, "default_sref": 1000},
+    {"id": "rum",     "name": "Rum",      "p_base": 35, "demand_baseline": 0.6,  "decay": 0,      "default_sref": 0}
   ],
 
+  "consumable_items": ["banh_mi", "ca", "vai", "rum"],
+
   "buildings": [
-    {"id": "nong_tra_lua",  "name": "Nông trại lúa",  "input": [],   "output": "lua_mi",  "output_qty": 1,  "cycle_ticks": 30,  "worker_slots": 2, "storage": 20, "build_cost": 200},
-    {"id": "coi_xay",       "name": "Cối xay",        "input": "lua_mi", "input_qty": 1, "output": "bot_mi", "output_qty": 1, "cycle_ticks": 20, "worker_slots": 2, "storage": 20, "build_cost": 300},
-    {"id": "lo_banh",       "name": "Lò bánh",        "input": "bot_mi", "input_qty": 1, "output": "banh_mi", "output_qty": 2, "cycle_ticks": 30, "worker_slots": 2, "storage": 20, "build_cost": 400},
-    {"id": "lam_truong",    "name": "Lâm trường",     "input": [],   "output": "go",     "output_qty": 1,  "cycle_ticks": 40,  "worker_slots": 2, "storage": 20, "build_cost": 250},
-    {"id": "xuong_cua",     "name": "Xưởng cưa",      "input": "go", "input_qty": 1, "output": "van_go", "output_qty": 1, "cycle_ticks": 20, "worker_slots": 2, "storage": 20, "build_cost": 350},
-    {"id": "ben_ca",        "name": "Bến cá",         "input": [],   "output": "ca",     "output_qty": 1,  "cycle_ticks": 30,  "worker_slots": 2, "storage": 20, "build_cost": 300},
-    {"id": "don_dien_bong", "name": "Đồn điền bông",  "input": [],   "output": "bong",   "output_qty": 1,  "cycle_ticks": 40,  "worker_slots": 2, "storage": 20, "build_cost": 300},
-    {"id": "xuong_det",     "name": "Xưởng dệt",      "input": "bong", "input_qty": 1, "output": "vai", "output_qty": 1, "cycle_ticks": 30, "worker_slots": 2, "storage": 20, "build_cost": 400},
-    {"id": "don_dien_mia",  "name": "Đồn điền mía",   "input": [],   "output": "mia",    "output_qty": 1,  "cycle_ticks": 40,  "worker_slots": 2, "storage": 20, "build_cost": 300},
-    {"id": "xuong_rum",     "name": "Xưởng rum",      "input": "mia", "input_qty": 1, "output": "rum", "output_qty": 1, "cycle_ticks": 45, "worker_slots": 2, "storage": 20, "build_cost": 400}
+    {"id": "nong_tra_lua",  "name": "Nông trại lúa",  "inputs": [],   "output": "lua_mi",  "output_qty": 1,  "cycle_ticks": 30,  "worker_slots": 2, "storage": 20, "build_cost": 200,  "unlock_level": 1},
+    {"id": "coi_xay",       "name": "Cối xay",        "inputs": [{"item": "lua_mi", "qty": 1}], "output": "bot_mi", "output_qty": 1, "cycle_ticks": 20, "worker_slots": 2, "storage": 20, "build_cost": 300,  "unlock_level": 1},
+    {"id": "lo_banh",       "name": "Lò bánh",        "inputs": [{"item": "bot_mi", "qty": 1}], "output": "banh_mi", "output_qty": 2, "cycle_ticks": 30, "worker_slots": 2, "storage": 20, "build_cost": 400,  "unlock_level": 1},
+    {"id": "lam_truong",    "name": "Lâm trường",     "inputs": [],   "output": "go",     "output_qty": 1,  "cycle_ticks": 40,  "worker_slots": 2, "storage": 20, "build_cost": 250,  "unlock_level": 1},
+    {"id": "xuong_cua",     "name": "Xưởng cưa",      "inputs": [{"item": "go", "qty": 1}], "output": "van_go", "output_qty": 1, "cycle_ticks": 20, "worker_slots": 2, "storage": 20, "build_cost": 350,  "unlock_level": 1},
+    {"id": "ben_ca",        "name": "Bến cá",         "inputs": [],   "output": "ca",     "output_qty": 1,  "cycle_ticks": 30,  "worker_slots": 2, "storage": 20, "build_cost": 300,  "unlock_level": 1},
+    {"id": "don_dien_bong", "name": "Đồn điền bông",  "inputs": [],   "output": "bong",   "output_qty": 1,  "cycle_ticks": 40,  "worker_slots": 2, "storage": 20, "build_cost": 300,  "unlock_level": 3},
+    {"id": "xuong_det",     "name": "Xưởng dệt",      "inputs": [{"item": "bong", "qty": 1}], "output": "vai", "output_qty": 1, "cycle_ticks": 30, "worker_slots": 2, "storage": 20, "build_cost": 400,  "unlock_level": 4},
+    {"id": "don_dien_mia",  "name": "Đồn điền mía",   "inputs": [],   "output": "mia",    "output_qty": 1,  "cycle_ticks": 40,  "worker_slots": 2, "storage": 20, "build_cost": 300,  "unlock_level": 5},
+    {"id": "xuong_rum",     "name": "Xưởng rum",      "inputs": [{"item": "mia", "qty": 1}], "output": "rum", "output_qty": 1, "cycle_ticks": 45, "worker_slots": 2, "storage": 20, "build_cost": 400,  "unlock_level": 5}
   ],
 
   "city_levels": [
     {"level": 1, "pop": 200,   "cap_per_good": 5000,  "unlock": []},
-    {"level": 2, "pop": 500,   "cap_per_good": 10000, "unlock": ["ben_ca"]},
+    {"level": 2, "pop": 500,   "cap_per_good": 10000, "unlock": []},
     {"level": 3, "pop": 1000,  "cap_per_good": 15000, "unlock": ["don_dien_bong"]},
     {"level": 4, "pop": 2500,  "cap_per_good": 20000, "unlock": ["xuong_det"]},
     {"level": 5, "pop": 5000,  "cap_per_good": 25000, "unlock": ["don_dien_mia", "xuong_rum"]}
   ],
 
   "population": {
-    "growth_pct_per_day": 0.10,
+    "growth_pct_per_day": 1.5,
+    "growth_factor_per_day": 2.5,
     "decline_pct_per_day": 0.10,
     "consecutive_ticks_for_change": 3600,
     "min_pop": 0
   },
 
   "npcs": [
-    {"id": "vela",  "name": "Thương nhân Vela",  "role": "Arbitrageur", "ambition": 0.5, "patience": 0.8, "risk": 0.3, "gold": 50000,  "ships": 3,  "goal": "Toi da loi nhuan, uu tien an toan"},
-    {"id": "roka",  "name": "Chu don dien Roka", "role": "Producer",    "ambition": 0.8, "patience": 0.2, "risk": 0.7, "gold": 20000,  "ships": 2,  "goal": "Mo rong san luong, chiem thi phan"},
-    {"id": "maren", "name": "Do doc Maren",      "role": "Controller",  "ambition": 0.7, "patience": 0.5, "risk": 0.6, "gold": 30000,  "ships": 4,  "goal": "Kiem soat tuyen, thue tuyen"},
-    {"id": "oris",  "name": "Thi truong Oris",   "role": "Governor",    "ambition": 0.2, "patience": 0.9, "risk": 0.1, "gold": 100000, "ships": 1,  "goal": "Tang dan so & phuc loi thanh pho"}
+    {"id": "vela",  "name": "Thương nhân Vela",  "role": "Arbitrageur", "ambition": 0.5, "patience": 0.8, "risk": 0.3, "gold": 50000,  "ships": 3,  "goal": "Tối đa lợi nhuận, ưu tiên an toàn"},
+    {"id": "roka",  "name": "Chủ đồn điền Roka", "role": "Producer",    "ambition": 0.8, "patience": 0.2, "risk": 0.7, "gold": 20000,  "ships": 2,  "goal": "Mở rộng sản lượng, chiếm thị phần"},
+    {"id": "maren", "name": "Đô đốc Maren",      "role": "Controller",  "ambition": 0.7, "patience": 0.5, "risk": 0.6, "gold": 30000,  "ships": 4,  "goal": "Kiểm soát tuyến, thu thuế"},
+    {"id": "oris",  "name": "Thị trưởng Oris",   "role": "Governor",    "ambition": 0.2, "patience": 0.9, "risk": 0.1, "gold": 100000, "ships": 1,  "goal": "Tăng dân số & phúc lợi thành phố"}
   ],
 
   "trust": {
@@ -99,12 +104,12 @@
   },
 
   "trust_bands": [
-    {"min": 80,  "max": 100, "label": "Lien minh", "buy_discount": -0.15, "shared_vision": true, "exclusive_contract": true},
-    {"min": 60,  "max": 79, "label": "Than thiet", "buy_discount": -0.10, "shared_vision": false, "priority_contract": true},
-    {"min": 0,   "max": 59, "label": "Binh thuong", "buy_discount": 0.0, "shared_vision": false, "new_contract_if_ge_zero": true},
-    {"min": -30, "max": -1, "label": "Chan van mot phan", "buy_discount": 0.05, "shared_vision": false, "no_new_contract": true},
-    {"min": -70, "max": -31, "label": "Tra du", "buy_discount": 0.15, "no_sell_main_port": true, "block_route": true, "attack_if_gt_3_ships": true, "tax_5pct": true},
-    {"min": -100,"max": -71, "label": "Chien tranh kinh te", "no_sell_any_port": true, "attack_all_ships": true}
+    {"min": -100, "max": -70, "label": "Chien tranh kinh te", "price_modifier": 0.0, "no_sell_any_port": true, "attack_all_ships": true},
+    {"min": -70,  "max": -30, "label": "Cam van mot phan", "price_modifier": 0.15, "no_sell_main_port": true, "block_route": true, "attack_if_gt_3_ships": true, "tax_5pct": true},
+    {"min": -30,  "max": 0,   "label": "Can than", "price_modifier": 0.05, "no_new_contract": true},
+    {"min": 0,    "max": 60,  "label": "Binh thuong", "price_modifier": 0.0, "new_contract_if_ge_zero": true},
+    {"min": 60,   "max": 80,  "label": "Than thiet", "price_modifier": -0.10, "priority_contract": true},
+    {"min": 80,   "max": 101, "label": "Lien minh", "price_modifier": -0.15, "shared_vision": true, "exclusive_contract": true}
   ],
 
   "win_conditions": {
@@ -142,5 +147,23 @@
 
   "contract_schema": {
     "fields": ["id", "npc", "item", "quantity", "price_per_unit", "deadline_tick", "advance_pct", "reward_trust", "penalty_trust"]
+  },
+
+  "cash_flow": {
+    "sources": {
+      "player": ["Ban hang cho cong/NPC", "Hoan thanh hop dong", "Thu thué dan cua (neu la chu tinh)"],
+      "npc_vela": ["Arbitrage mua ban", "Giao dich vo voi player"],
+      "npc_roka": ["Ban nguyen lieu thô", "San xuat va ban thanh pham"],
+      "npc_maren": ["Thue tuyen", "San xuat va ban"],
+      "npc_oris": ["Thue dan cua moi ngay", "Ngan kho thanh pho"]
+    },
+    "destinations": {
+      "player": ["Chi phi xay dung", "Luong worker", "Phi giu tau", "Mua hang", "Thue tuyen"],
+      "npc_vela": ["Chi phi tau", "Chi phi kho", "Mua hang"],
+      "npc_roka": ["Chi phi xay dung don dien", "Luong worker"],
+      "npc_maren": ["Chi phi chien truong", "Luong worker"],
+      "npc_oris": ["Market maker mua/ban", "Thuong hop dong", "Xay dung thanh pho"]
+    },
+    "city_treasury_refill": "Thue dan cua (pop × 0.01 vang/ngay game)"
   }
 }
