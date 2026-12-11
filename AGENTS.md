@@ -67,3 +67,14 @@ Agents never edit `tools/gate.mjs`, `opencode.json`, `.opencode/` or this file.
 - teacher plans and delegates, executor implements, reviewer verifies in a fresh context.
 - Only the executor edits files. Never two agents editing the same files.
 - No `git push`, no force operations, no deleting files without the owner's approval.
+
+## Token and Cost Efficiency
+
+- Read only the files relevant to the current task. Prefer targeted search and `git diff`
+  over full repository scans or full file dumps. Do not re-read files that have not changed.
+- Keep terminal and log output short (filter, tail, summarize).
+- Run the targeted tests first, then the full suite and the gate.
+- At most 2 autonomous fix attempts per reported issue. After 2 failed attempts, stop and
+  report to the owner, who escalates to `opencode-go/deepseek-v4-pro` or an external reviewer.
+- Report failures honestly. Correctness beats token savings.
+- One session per group of related tasks, not one session per tiny change.

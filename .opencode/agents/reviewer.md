@@ -3,7 +3,7 @@ description: Independent reviewer. Read-only on files; may run tests, the gate, 
 mode: subagent
 # Use the strongest model you have here, ideally a different family from the executor
 # so they do not share blind spots. Free default below; swap in a paid model if you have one.
-model: opencode/nemotron-3.5-super-vl-free
+model: opencode-go/glm-5.3-flash
 permissions:
   - action: edit
     resource: "*"

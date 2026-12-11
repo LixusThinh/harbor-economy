@@ -1,7 +1,7 @@
 ---
 description: Lead architect. Plans tasks from the GDD, delegates to executor, sends work to reviewer, never edits code.
 mode: primary
-model: opencode/nemotron-3.5-super-vl-free
+model: opencode-go/deepseek-v4.1-flash
 permissions:
   # Last matching rule wins: broad rules first, exceptions after.
   - action: edit
