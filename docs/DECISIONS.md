@@ -8,11 +8,14 @@ Mỗi tick xử lý theo thứ tự sau (đã triển khai trong `src/sim/step.t
 
 1. **Nhận hành động** người chơi/NPC (áp dụng vào state)
 2. **Sản xuất** (tất cả công trình, progress += workers/(cycle×slots) chỉ khi đủ input và workers>0)
-3. **Tàu di chuyển/cập cảng** (giảm ticksToArrival, cảng đến thì đảo trạng thái atHome/atOris)
-4. **Tiêu thụ + faucet** (dan tiêu dùng từ kho người chơi, thành phố trả vàng = D × P_base × k vào ledger)
-5. **Cập nhật giá P_display** (làm mượt alpha theo bảng tra m)
-6. **Bộ đếm dân / tăng cấp** (3600 tick liên tiếp thoà mãn → pop × growth_factor; liên tiếp thiếu → pop × 0.9)
+3. **Tàu di chuyển/cập cảng** (giảm ticksToArrival, cảng đến thì đảo trạng thái atHome/atOris). Load/unload theo tuyến: NO-OP placeholder, làm ở T5.
+4. **Tiêu thụ + faucet** (dân tiêu dùng từ kho người chơi, thành phố trả vàng = D × P_base × k vào ledger)
+5. **Market maker + cập nhật giá P_display** (market maker dùng ngân khố Oris: NO-OP placeholder, làm ở T5; cập nhật giá làm mượt alpha theo bảng tra m)
+6. **Bộ đếm dân / tăng cấp** (3600 tick liên tiếp thoả mãn → pop × growth_factor; liên tiếp thiếu → pop × 0.9)
 7. **"Quên" trust** khi qua ngày (trust ×= 0.95 nếu không tương tác)
+8. **Metrics + invariant** (NO-OP placeholder, làm ở T2/T7)
+
+Tám bước là các hàm riêng, liệt kê trong `DEFAULT_STEPS` đúng thứ tự trên. `step(state, actions, steps?)` nhận danh sách bước thay thế chỉ để test khoá thứ tự gọi; mặc định luôn là 8 bước thật.
 
 ---
 
@@ -58,6 +61,8 @@ Mỗi tick xử lý theo thứ tự sau (đã triển khai trong `src/sim/step.t
 - Sim chạy **client-side cho single-player**. Không có server-authoritative, không có lockstep P2P trong v0.5.
 - Hàm `step(state, actions)` là pure function, deterministic (dùng `RNG(seed)` mulberry32, không dùng `Math.random()`/`Date.now()`).
 - State serializable (JSON). Hash state mỗi N tick để so sánh determinism.
+- `src/sim/hash.ts`: `stateHash(state)` hash **toàn bộ** state bằng serialize canonical (key sắp xếp đệ quy) + FNV-1a 32-bit; ổn định bất kể thứ tự chèn key.
+- `src/sim/replay.ts`: `CommandLog` (actions theo tick) + `runSimulation`/`replay` pure, deterministic; replay khớp hash tại mọi mốc kiểm tra.
 
 ---
 

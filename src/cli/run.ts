@@ -6,6 +6,7 @@
 
 import { ExtendedState, newExtendedState, Action } from '../sim/state';
 import { step } from '../sim/step';
+import { stateHash } from '../sim/hash';
 import { BALANCE } from '../sim/balance';
 import { BuilderBot, LazyBot, PolicyObservation } from '../sim/policy';
 
@@ -68,23 +69,6 @@ function obsFromState(state: ExtendedState): PolicyObservation {
   };
 }
 
-function stateHash(state: ExtendedState): string {
-  const s = JSON.stringify({
-    tick: state.tick,
-    gold: state.player.gold,
-    pop: state.city.population,
-    level: state.city.level,
-    inv: state.player.inventory,
-    buildings: state.player.buildings.length,
-  });
-  let h = 2166136261;
-  for (let i = 0; i < s.length; i++) {
-    h ^= s.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return (h >>> 0).toString(16);
-}
-
 function initialBuildings(): { id: string; tileX: number; tileY: number; progress: number; workerCount: number }[] {
   return [
     { id: 'nong_tra_lua', tileX: 0, tileY: 0, progress: 0, workerCount: 0 },
@@ -127,9 +111,10 @@ function runSingle(seed: number, ticks: number, botKind: string): void {
         `${state.tick},${state.player.gold},${state.city.population},${state.city.level},${state.player.buildings.length},${bread},${state.player.faucetTotal},${state.player.sinkTotal}`
       );
     }
-    const h = stateHash(state);
-    if (t === ticks - 1) lastHash = h;
   }
+
+  // Full-state hash is expensive: compute it once, from the final state only.
+  lastHash = stateHash(state);
 
   console.log(`\n# Final hash (seed=${seed}, ticks=${ticks}, bot=${botKind}): ${lastHash}`);
   console.log(`# Final gold: ${state.player.gold}`);

@@ -1,6 +1,6 @@
 // src/sim/rng.ts
 // Deterministic RNG: mulberry32 (32-bit, fast, good statistical quality).
-// Never use Math.random() in src/sim.
+// Never use the unseeded platform random API in src/sim.
 
 export class RNG {
   private state: number;
