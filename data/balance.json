@@ -68,12 +68,18 @@
   ],
 
   "population": {
-    "growth_pct_per_day": 1.5,
     "growth_factor_per_day": 2.5,
     "decline_pct_per_day": 0.10,
     "consecutive_ticks_for_change": 3600,
     "min_pop": 0
   },
+
+  "population_growth_requirements": [
+    {"level": 1, "pop": 200,  "buildings": ["2x nong_tra_lua", "1x coi_xay", "1x lo_banh", "1x ben_ca"], "build_cost": 1400, "worker_count": 4, "daily_wage": 576, "faucet_income_per_day": 14400},
+    {"level": 2, "pop": 500,  "buildings": ["3x nong_tra_lua", "2x coi_xay", "2x lo_banh", "1x ben_ca"], "build_cost": 2400, "worker_count": 8, "daily_wage": 1152, "faucet_income_per_day": 36000},
+    {"level": 3, "pop": 1250, "buildings": ["5x nong_tra_lua", "3x coi_xay", "4x lo_banh", "2x ben_ca"], "build_cost": 4200, "worker_count": 14, "daily_wage": 2016, "faucet_income_per_day": 90000},
+    {"level": 4, "pop": 3125, "buildings": ["8x nong_tra_lua", "5x coi_xay", "7x lo_banh", "3x ben_ca"], "build_cost": 7200, "worker_count": 23, "daily_wage": 3312, "faucet_income_per_day": 225000}
+  ],
 
   "npcs": [
     {"id": "vela",  "name": "Thương nhân Vela",  "role": "Arbitrageur", "ambition": 0.5, "patience": 0.8, "risk": 0.3, "gold": 50000,  "ships": 3,  "goal": "Tối đa lợi nhuận, ưu tiên an toàn"},
@@ -150,20 +156,29 @@
   },
 
   "cash_flow": {
-    "sources": {
-      "player": ["Ban hang cho cong/NPC", "Hoan thanh hop dong", "Thu thué dan cua (neu la chu tinh)"],
-      "npc_vela": ["Arbitrage mua ban", "Giao dich vo voi player"],
-      "npc_roka": ["Ban nguyen lieu thô", "San xuat va ban thanh pham"],
-      "npc_maren": ["Thue tuyen", "San xuat va ban"],
-      "npc_oris": ["Thue dan cua moi ngay", "Ngan kho thanh pho"]
+    "faucet": {
+      "consumer_payment": {
+        "formula": "D[c][g] × P_base[g] × k",
+        "k": 1.0,
+        "description": "Mỗi tick, thành phố nhà trả người chơi khi đủ hàng tiêu thụ D. Nguồn faucet chính, không lấy từ ngan kho Oris."
+      }
     },
-    "destinations": {
-      "player": ["Chi phi xay dung", "Luong worker", "Phi giu tau", "Mua hang", "Thue tuyen"],
-      "npc_vela": ["Chi phi tau", "Chi phi kho", "Mua hang"],
-      "npc_roka": ["Chi phi xay dung don dien", "Luong worker"],
-      "npc_maren": ["Chi phi chien truong", "Luong worker"],
-      "npc_oris": ["Market maker mua/ban", "Thuong hop dong", "Xay dung thanh pho"]
+    "sink": {
+      "build_cost": "Chi phí xây công trình",
+      "wage": "Luong worker (0.04 vang/worker/tick)",
+      "ship_upkeep": "Phi giu tau (0.5 vang/tau/tick)",
+      "route_tax": "Thue tuyen Maren (2% gia tri hang)"
     },
-    "city_treasury_refill": "Thue dan cua (pop × 0.01 vang/ngay game)"
+    "gold_flow_per_day_by_level": [
+      {"level": 1, "pop": 200,  "faucet_gold_per_day": 14400,  "sink_gold_per_day": 576,   "net_gold_per_day": 13824},
+      {"level": 2, "pop": 500,  "faucet_gold_per_day": 36000,  "sink_gold_per_day": 1152,  "net_gold_per_day": 34848},
+      {"level": 3, "pop": 1250, "faucet_gold_per_day": 90000,  "sink_gold_per_day": 2016,  "net_gold_per_day": 87984},
+      {"level": 4, "pop": 3125, "faucet_gold_per_day": 225000, "sink_gold_per_day": 3312,  "net_gold_per_day": 221688}
+    ],
+    "city_treasury_oris": {
+      "initial_gold": 100000,
+      "refill_source": "resident_tax (pop × 0.01 vang/ngay game)",
+      "uses": ["market_maker_mua_ban", "thuong_hop_dong"]
+    }
   }
 }
