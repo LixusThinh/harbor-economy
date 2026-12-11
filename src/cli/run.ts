@@ -60,7 +60,7 @@ function obsFromState(state: ExtendedState): PolicyObservation {
     playerShipAtHome: state.player.ship.atHome,
     playerShipAtOris: state.player.ship.atOris,
     orisStock: state.player.inventory,
-    orisDisplayPrice: {},
+    orisDisplayPrice: {} as Record<string, number>,
     trust: 0,
     cityLevel: state.city.level,
     cityPop: state.city.population,

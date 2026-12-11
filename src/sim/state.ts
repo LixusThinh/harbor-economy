@@ -1,7 +1,7 @@
 // src/sim/state.ts
 // Serializable simulation state. Pure data, no methods.
 
-import type { Balance, ItemId, BuildingId, NPCId } from './balance';
+import type { ItemId, BuildingId, NPCId } from './balance';
 
 export interface BuildingInstance {
   id: BuildingId;
@@ -122,7 +122,7 @@ export function newExtendedState(seed: number): ExtendedState {
     rngState: seed,
     player: {
       gold: 5000,
-      inventory: {},
+      inventory: {} as Record<ItemId, number>,
       workerCount: 0,
       workerSlotsUsed: 0,
       buildings: [],
@@ -130,7 +130,7 @@ export function newExtendedState(seed: number): ExtendedState {
         id: 'ship-1',
         x: 0,
         y: 0,
-        cargo: {},
+        cargo: {} as Record<ItemId, number>,
         capacity: 50,
         atHome: true,
         atOris: false,
@@ -149,9 +149,9 @@ export function newExtendedState(seed: number): ExtendedState {
       popShortageTicks: 0,
     },
     npcs: [],
-    prices: {},
+    prices: {} as Record<ItemId, PriceState>,
     slippageWindow: {},
-    trustDayChange: {},
+    trustDayChange: {} as Record<NPCId, number>,
     lastDay: 0,
     eventLog: [],
     contracts: [],

@@ -2,9 +2,8 @@
 // Oris NPC: Governor. Market maker + contract giver.
 // Rule-based policy.
 
-import type { ItemId, NPCId } from '../state';
-import { BALANCE, getItem, getTrustBand } from '../balance';
-import { priceTarget, smoothPrice } from '../market';
+import type { ItemId } from '../balance';
+import { BALANCE, getItem } from '../balance';
 import { TrustResult, applyTrustChange } from '../trust';
 
 export interface OrisObservation {
@@ -16,6 +15,7 @@ export interface OrisObservation {
   trust: number;
   activeContracts: any[];
   day: number;
+  orisGold: number;
 }
 
 export interface OrisAction {
@@ -30,7 +30,7 @@ export function marketMakerCheck(
   item: ItemId,
   stock: number,
   sRef: number,
-  display: number,
+  _display: number,
   orisGold: number
 ): { action: 'buy' | 'sell' | 'wait'; qty: number; price: number } | null {
   const { buy_trigger_ratio, sell_trigger_ratio } = BALANCE.market_maker;

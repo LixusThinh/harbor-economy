@@ -12,11 +12,11 @@
 //  7. "Quên" trust khi qua ngày
 
 import type { ExtendedState, Action } from './state';
-import type { ItemId } from './balance';
+import type { ItemId, NPCId } from './balance';
 import { BALANCE, getItem, getBuilding } from './balance';
 import { priceTarget, smoothPrice } from './market';
-import { getDemand, checkSatisfaction, tickPopulation, getLevelForPop } from './population';
-import { applyTrustChange, applyDailyForget, getBandLabel } from './trust';
+import { tickPopulation } from './population';
+import { applyTrustChange, applyDailyForget } from './trust';
 import { Ledger } from './ledger';
 
 export interface StepResult {
@@ -196,7 +196,7 @@ export function step(state: ExtendedState, actions: Action[]): StepResult {
       npc.trust = applyDailyForget(npc.trust);
     }
     s.lastDay = day;
-    s.trustDayChange = {};
+    s.trustDayChange = {} as Record<NPCId, number>;
     events.push(`Ngay moi ${day} o tick ${s.tick}`);
   }
 
@@ -204,10 +204,10 @@ export function step(state: ExtendedState, actions: Action[]): StepResult {
 }
 
 function getConsumableDemands(pop: number): Record<ItemId, number> {
-  const demands: Record<ItemId, number> = {};
+  const demands = {} as Record<ItemId, number>;
   for (const itemId of BALANCE.consumable_items) {
     const item = BALANCE.items.find((i) => i.id === itemId);
-    demands[itemId] = (pop / 1000) * item.demand_baseline;
+    demands[itemId] = (pop / 1000) * item!.demand_baseline;
   }
   return demands;
 }
@@ -294,7 +294,7 @@ function applyAction(
       for (const [item, qty] of Object.entries(ship.cargo) as [ItemId, number][]) {
         s.player.inventory[item] = (s.player.inventory[item] || 0) + qty;
       }
-      ship.cargo = {};
+      ship.cargo = {} as Record<ItemId, number>;
       break;
     }
     case 'SEND_SHIP_TO_ORIS': {

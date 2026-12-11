@@ -2,9 +2,9 @@
 // Policy interface: policy.act(observation) -> action.
 // Rule-based baseline for Oris and a "builder" player bot. No ML required.
 
-import type { Action, BuildingId, ItemId, NPCId } from './state';
-import type { BuildingDef } from './balance';
-import { BALANCE, getBuilding, getItem } from './balance';
+import type { Action } from './state';
+import type { BuildingId, ItemId, NPCId } from './balance';
+import { BALANCE, getBuilding } from './balance';
 
 export interface PolicyObservation {
   tick: number;
@@ -45,14 +45,11 @@ export interface Policy {
 // Hires workers. Sends ship to Oris when cargo >= 40.
 
 export class BuilderBot implements Policy {
-  private lastBuildTick = 0;
-  private lastHireTick = 0;
-
   act(obs: PolicyObservation): PolicyAction {
-    const { cityLevel, playerGold, playerBuildings, playerWorkerCount, demands } = obs;
+    const { cityLevel, playerGold, playerBuildings, playerWorkerCount } = obs;
 
     // Count buildings by type
-    const buildingCounts: Record<BuildingId, number> = {};
+    const buildingCounts = {} as Record<BuildingId, number>;
     for (const b of playerBuildings) {
       buildingCounts[b.id] = b.count;
     }
@@ -67,7 +64,6 @@ export class BuilderBot implements Policy {
       if (have < need) {
         const def = getBuilding(bId);
         if (playerGold >= def.build_cost) {
-          this.lastBuildTick = obs.tick;
           return { type: 'BUILD', buildingId: bId };
         }
       }
@@ -81,7 +77,6 @@ export class BuilderBot implements Policy {
         0
       );
       if (playerWorkerCount < totalSlots) {
-        this.lastHireTick = obs.tick;
         return { type: 'HIRE_WORKER' };
       }
     }

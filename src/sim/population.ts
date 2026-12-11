@@ -5,7 +5,7 @@
 // A single tick that breaks the chain resets the counter.
 
 import type { ItemId } from './balance';
-import { BALANCE, isConsumable } from './balance';
+import { BALANCE } from './balance';
 
 export interface PopulationResult {
   newPop: number;
@@ -23,7 +23,7 @@ export function getDemand(itemId: ItemId, pop: number): number {
 }
 
 export function getConsumableDemands(pop: number): Record<ItemId, number> {
-  const demands: Record<ItemId, number> = {};
+  const demands = {} as Record<ItemId, number>;
   for (const itemId of BALANCE.consumable_items) {
     demands[itemId] = getDemand(itemId, pop);
   }
@@ -33,7 +33,7 @@ export function getConsumableDemands(pop: number): Record<ItemId, number> {
 export function checkSatisfaction(
   stock: Record<ItemId, number>,
   demands: Record<ItemId, number>,
-  cityLevel: number
+  _cityLevel: number
 ): boolean {
   // Only check consumables that are unlocked at current city level.
   // In the vertical slice (levels 1-2), only bread and fish are relevant.

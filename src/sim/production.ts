@@ -4,7 +4,7 @@
 // Pure functions, no side effects on external state.
 
 import type { BuildingId, ItemId } from './balance';
-import { getBuilding, getItem } from './balance';
+import { getBuilding } from './balance';
 
 export interface ProductionResult {
   buildingId: BuildingId;
@@ -19,14 +19,20 @@ export function tickProduction(
   progress: number,
   workers: number,
   inputStock: Record<ItemId, number>,
-  storage: Record<ItemId, number>
+  _storage: Record<ItemId, number>
 ): ProductionResult {
   const def = getBuilding(buildingId);
   const workerSlots = def.worker_slots;
   const cycleTicks = def.cycle_ticks;
 
   if (workers <= 0) {
-    return { buildingId, produced: {}, consumed: {}, progress, completed: false };
+    return {
+      buildingId,
+      produced: {} as Record<ItemId, number>,
+      consumed: {} as Record<ItemId, number>,
+      progress,
+      completed: false,
+    };
   }
 
   // Check input availability
@@ -41,12 +47,18 @@ export function tickProduction(
   }
 
   if (!canProduce) {
-    return { buildingId, produced: {}, consumed: {}, progress, completed: false };
+    return {
+      buildingId,
+      produced: {} as Record<ItemId, number>,
+      consumed: {} as Record<ItemId, number>,
+      progress,
+      completed: false,
+    };
   }
 
   let newProgress = progress + workers / (cycleTicks * workerSlots);
-  const consumed: Record<ItemId, number> = {};
-  const produced: Record<ItemId, number> = {};
+  const consumed = {} as Record<ItemId, number>;
+  const produced = {} as Record<ItemId, number>;
   let completed = false;
 
   while (newProgress >= 1) {
