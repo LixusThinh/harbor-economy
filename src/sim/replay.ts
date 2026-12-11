@@ -87,3 +87,29 @@ export function replay(initialState: ExtendedState, log: CommandLog): ExtendedSt
   }
   return state;
 }
+
+/** Replay a command log and capture full-state hashes at each tick interval. */
+export function replayWithHashes(
+  initialState: ExtendedState,
+  log: CommandLog,
+  hashEvery: number
+): { finalState: ExtendedState; hashes: HashMilestone[] } {
+  if (!Number.isInteger(hashEvery) || hashEvery < 1) {
+    throw new Error(`replayWithHashes: hashEvery must be a positive integer, got ${String(hashEvery)}`);
+  }
+
+  let state = initialState;
+  const hashes: HashMilestone[] = [];
+  for (const entry of log) {
+    if (entry.tick !== state.tick) {
+      throw new Error(
+        `replay: log entry tick ${entry.tick} does not match state tick ${state.tick}`
+      );
+    }
+    state = step(state, entry.actions).state;
+    if (state.tick % hashEvery === 0) {
+      hashes.push({ tick: state.tick, hash: stateHash(state) });
+    }
+  }
+  return { finalState: state, hashes };
+}

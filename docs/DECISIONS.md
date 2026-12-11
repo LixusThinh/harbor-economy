@@ -102,3 +102,10 @@ Tám bước là các hàm riêng, liệt kê trong `DEFAULT_STEPS` đúng thứ
 ---
 
 *Hết tài liệu DECISIONS.md.*
+
+## 11. Hàng đợi lệnh trong state
+
+`commandQueue` là dữ liệu thuần và được đưa vào state hash. Ở bước 1, sim áp dụng
+mọi entry có `tick` không lớn hơn tick trước bước hiện tại, theo thứ tự entry và
+action, rồi xóa entry đã xử lý; tiếp đó mới áp dụng actions truyền trực tiếp cho
+`step`. Điều này giữ lệnh chạy đúng một lần và cho phép lưu/khôi phục hàng đợi.

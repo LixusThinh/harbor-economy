@@ -113,13 +113,19 @@ export interface Contract {
 export interface ExtendedState extends SimState {
   contracts: Contract[];
   loan: { principal: number; interestPerDay: number; lastInterestTick: number };
+  commandQueue: QueuedCommands[];
+}
+
+export interface QueuedCommands {
+  tick: number;
+  actions: Action[];
 }
 
 export function newExtendedState(seed: number): ExtendedState {
   return {
     tick: 0,
     seed,
-    rngState: seed,
+    rngState: (((seed >>> 0) | 0) || 0x9e3779b9),
     player: {
       gold: 5000,
       inventory: {} as Record<ItemId, number>,
@@ -156,6 +162,7 @@ export function newExtendedState(seed: number): ExtendedState {
     eventLog: [],
     contracts: [],
     loan: { principal: 0, interestPerDay: 0, lastInterestTick: 0 },
+    commandQueue: [],
   };
 }
 

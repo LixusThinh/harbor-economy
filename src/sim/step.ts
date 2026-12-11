@@ -4,6 +4,8 @@
 //
 // TICK ORDER (chốt, ghi trong docs/DECISIONS.md):
 //  1. Receive player/NPC actions
+//     Drain queued entries with tick <= the pre-step tick (in queue/action
+//     order, removing them exactly once), then apply this step's `actions`.
 //  2. Production (all buildings)
 //  3. Ship movement / port arrival (route load/unload: placeholder, T5)
 //  4. Consumption + faucet (consumer pays city)
@@ -93,6 +95,18 @@ export function step(
 // STEP 1: Nhận hành động người chơi/NPC
 // ================================================================
 function applyCommands(ctx: StepContext): void {
+  const pending: ExtendedState['commandQueue'] = [];
+  for (const entry of ctx.state.commandQueue) {
+    if (entry.tick <= ctx.state.tick - 1) {
+      for (const action of entry.actions) {
+        applyAction(ctx.state, action, ctx.ledger, ctx.events);
+      }
+    } else {
+      pending.push(entry);
+    }
+  }
+  ctx.state.commandQueue = pending;
+
   for (const action of ctx.actions) {
     applyAction(ctx.state, action, ctx.ledger, ctx.events);
   }
