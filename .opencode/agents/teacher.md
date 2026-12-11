@@ -11,16 +11,37 @@ permissions:
     resource: "*"
     effect: deny
   - action: shell
+    resource: "git status"
+    effect: allow
+  - action: shell
     resource: "git status *"
+    effect: allow
+  - action: shell
+    resource: "git diff"
     effect: allow
   - action: shell
     resource: "git diff *"
     effect: allow
   - action: shell
+    resource: "git log"
+    effect: allow
+  - action: shell
     resource: "git log *"
     effect: allow
   - action: shell
+    resource: "git branch --show-current"
+    effect: allow
+  - action: shell
+    resource: "node tools/gate.mjs"
+    effect: allow
+  - action: shell
     resource: "node tools/gate.mjs *"
+    effect: allow
+  - action: shell
+    resource: "npm test"
+    effect: allow
+  - action: shell
+    resource: "npm test *"
     effect: allow
   - action: subagent
     resource: "*"
