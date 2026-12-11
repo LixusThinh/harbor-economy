@@ -1,0 +1,64 @@
+// tests/determinism.test.ts
+// Determinism: same seed + same action -> same hash after 20,000 ticks.
+import { describe, it, expect } from 'vitest';
+import { ExtendedState, newExtendedState, Action } from '@/sim/state.js';
+import { step } from '@/sim/step.js';
+
+function runWithActions(seed: number, tickCount: number): string {
+  let state = newExtendedState(seed);
+  // Give initial slice buildings + 4 workers
+  const initialBuildings = [
+    { id: 'nong_tra_lua' as any, tileX: 0, tileY: 0, progress: 0 },
+    { id: 'nong_tra_lua' as any, tileX: 1, tileY: 0, progress: 0 },
+    { id: 'coi_xay' as any, tileX: 2, tileY: 0, progress: 0 },
+    { id: 'lo_banh' as any, tileX: 3, tileY: 0, progress: 0 },
+    { id: 'ben_ca' as any, tileX: 4, tileY: 0, progress: 0 },
+  ];
+  state.player.buildings = initialBuildings;
+  state.player.workerCount = 4;
+  state.player.workerSlotsUsed = 4;
+
+  let h = '';
+  for (let t = 0; t < tickCount; t++) {
+    const actions: Action[] = [];
+    if (t % 300 === 0 && state.player.ship.atHome) {
+      actions.push({ type: 'SEND_SHIP_TO_ORIS' });
+    }
+    if (t % 600 === 0 && state.player.ship.atOris) {
+      actions.push({ type: 'UNLOAD_SHIP' });
+    }
+    const result = step(state, actions);
+    state = result.state;
+    if (t === tickCount - 1) {
+      const s = JSON.stringify({
+        tick: state.tick,
+        gold: state.player.gold,
+        pop: state.city.population,
+        level: state.city.level,
+        inv: state.player.inventory,
+        buildings: state.player.buildings.length,
+      });
+      let hash = 2166136261;
+      for (let i = 0; i < s.length; i++) {
+        hash ^= s.charCodeAt(i);
+        hash = Math.imul(hash, 16777619);
+      }
+      h = (hash >>> 0).toString(16);
+    }
+  }
+  return h;
+}
+
+describe('determinism', () => {
+  it('same seed + same action produces same hash after 20,000 ticks', () => {
+    const h1 = runWithActions(42, 20000);
+    const h2 = runWithActions(42, 20000);
+    expect(h1).toBe(h2);
+  });
+
+  it('same seed produces identical state snapshot', () => {
+    const h1 = runWithActions(7, 5000);
+    const h2 = runWithActions(7, 5000);
+    expect(h1).toBe(h2);
+  });
+});

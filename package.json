@@ -1,0 +1,22 @@
+{
+  "name": "harbor-economy",
+  "version": "0.5.0",
+  "description": "Headless deterministic economic simulation for farm + harbor trade game",
+  "private": true,
+  "scripts": {
+    "build": "tsc",
+    "sim": "ts-node src/cli/run.ts",
+    "test": "vitest run",
+    "sweep": "ts-node src/cli/run.ts --sweep"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@types/node": "^20.11.0",
+    "ts-node": "^10.9.2",
+    "typescript": "^5.4.0",
+    "vitest": "^1.4.0"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
