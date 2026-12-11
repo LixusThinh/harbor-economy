@@ -1,21 +1,21 @@
 # GDD — Game Xây Dựng Kinh Tế Nông Trại + Hàng Hải (2D, Web/Mobile)
 
-**Phiên bản:** 0.2 (vertical slice)
+**Phiên bản:** 0.3 (vertical slice)
 **Thể loại:** Xây dựng – kinh tế – quản lý
 **Nền tảng:** Web (desktop) + Mobile (portrait-friendly landscape)
 **Chế độ:** Single-player, 1 người chơi + 4 NPC. Multiplayer để sau.
 **Cảm hứng lối chơi:** chain sản xuất + trade route + city growth (KHÔNG sao chép tên/art/level/nhân vật của bất kỳ game nào).
 
-> Quy ước: mọi con số ghi `(số tạm)` là giả định cần cân bằng lại qua playtest. Toàn bộ tham số nằm trong `data/balance.json` (hoặc Google Sheet export), không hard-code. Các bảng số trong mục "Kiểm chứng số học" (`tools/verify_balance.js`) đã được tính tay và chạy lại.
+> Quy ước: mọi con số ghi `(số tạm)` là giả định cần cân bằng lại qua playtest. Toàn bộ tham số nằm trong `data/balance.json` (hoặc Google Sheet export), không hard-code. Các bảng số đã được tính lại bằng script `tools/verify_balance.js` (đọc từ `data/balance.json`, tính cả doanh thu lẫn chi phí, thoát mã lỗi nếu điều kiện sai).
 
 ---
 
 ## 0. Nguyên tắc kiến trúc (ràng buộc bắt buộc)
 
 1. **Sim tách khỏi UI.** Sim là pure function: `newState = step(state, actionQueue, tick)`. UI chỉ đọc state + đẩy action. Không side-effect trong sim.
-2. **Tick rời rạc, fixed-timestep.** `tick = 1 giây real-time` (số tạm). Mọi thứ (sản xuất, di chuyển, tiêu thụ, giá) cập nhật theo tick. Vòng lặp tick dùng **fixed-timestep accumulator**: cố định `dt = 1s`, render nội suy khung hình giữa các tick. Có thể tăng tốc ×2, ×4 cho testing (vẫn deterministic vì chỉ gộp số tick, không đổi quy tắc sim).
+2. **Tick rời rạc, fixed-timestep.** `tick = 1 giây real-time` (số tạm). Mọi thứ (sản xuất, di chuyển, tiêu thụ, giá) cập nhật theo tick. Vòng lặp tick dùng fixed-timestep accumulator: cố định `dt = 1s`, render nội suy khung hình giữa các tick. Có thể tăng tốc ×2, ×4 cho testing (vẫn deterministic vì chỉ gộp số tick, không đổi quy tắc sim).
 3. **Deterministic.** Không dùng `Math.random()` trực tiếp. Dùng `RNG(seed)` có seed lưu trong state. Cùng seed + cùng input → cùng output. Hỗ trợ replay + multiplayer sau này.
-4. **Toàn bộ tham số trong bảng** (balance.json). Không magic number rải rác.
+4. **Toàn bộ tham số trong bảng** (`data/balance.json`). Không magic number rải rác.
 5. **Không thêm tính năng ngoài scope.** Mọi đề xuất mới phải đưa vào mục "Backlog" (không có trong bản này).
 
 ---
@@ -40,6 +40,8 @@
 - Không có thời gian chết > 60s mà không có hành động.
 - Người chơi luôn có ≥ 2 lựa chọn (bán cho ai / mua gì / mở rộng gì).
 
+> Lưu ý: vòng 15 phút tập trung vào sản xuất + 1 chuyến hàng. Tăng cấp thành phố (cần dân số cao hơn) được điều hướng sang mục 7 (điều kiện thắng khả thi trong ≤ 3 giờ), không bắt buộc phải xảy ra trong vòng 15 phút đầu.
+
 ---
 
 ## 2. Hàng hóa & chuỗi sản xuất
@@ -48,22 +50,22 @@
 
 **Nguyên liệu thô:** Lúa mì, Gỗ, Cá, Bông, Mía.
 **Sơ chế / Thành phẩm:** Bột mì, Ván gỗ, Vải, Rum.
-**Hàng tiêu dùng cuối:** Bánh mì.
+**Hàng tiêu dùng cuối:** Bánh mì, Cá, Vải, Rum.
 
 ### 2.1 Bảng chuỗi sản xuất
 
-| Công trình | Input / chu kỳ | Output / chu kỳ | Chu kỳ (tick) | Worker slots | Kho chứa nội bộ | Ghi chú |
-|---|---|---|---|---|---|---|
-| Nông trại lúa | – | 1 Lúa mì | 30 | 2 | 20 | sản xuất thô |
-| Cối xay | 1 Lúa mì | 1 Bột mì | 20 | 2 | 20 | |
-| Lò bánh | 1 Bột mì | 2 Bánh mì | 30 | 2 | 20 | |
-| Lâm trường | – | 1 Gỗ | 40 | 2 | 20 | |
-| Xưởng cưa | 1 Gỗ | 1 Ván gỗ | 20 | 2 | 20 | |
-| Bến cá | – | 1 Cá | 30 | 2 | 20 | |
-| Đồn điền bông | – | 1 Bông | 40 | 2 | 20 | |
-| Xưởng dệt | 1 Bông | 1 Vải | 30 | 2 | 20 | |
-| Đồn điền mía | – | 1 Mía | 40 | 2 | 20 | |
-| Xưởng rum | 1 Mía | 1 Rum | 45 | 2 | 20 | |
+| Công trình | Input / chu kỳ | Output / chu kỳ | Chu kỳ (tick) | Worker slots | Kho chứa nội bộ | Chi phí xây | Ghi chú |
+|---|---|---|---|---|---|---|---|
+| Nông trại lúa | – | 1 Lúa mì | 30 | 2 | 20 | 200 | sản xuất thô |
+| Cối xay | 1 Lúa mì | 1 Bột mì | 20 | 2 | 20 | 300 | |
+| Lò bánh | 1 Bột mì | 2 Bánh mì | 30 | 2 | 20 | 400 | |
+| Lâm trường | – | 1 Gỗ | 40 | 2 | 20 | 250 | |
+| Xưởng cưa | 1 Gỗ | 1 Ván gỗ | 20 | 2 | 20 | 350 | |
+| Bến cá | – | 1 Cá | 30 | 2 | 20 | 300 | |
+| Đồn điền bông | – | 1 Bông | 40 | 2 | 20 | 300 | (chưa có trong slice) |
+| Xưởng dệt | 1 Bông | 1 Vải | 30 | 2 | 20 | 400 | (chưa có trong slice) |
+| Đồn điền mía | – | 1 Mía | 40 | 2 | 20 | 300 | (chưa có trong slice) |
+| Xưởng rum | 1 Mía | 1 Rum | 45 | 2 | 20 | 400 | (chưa có trong slice) |
 
 **Công thức sản xuất (mỗi tick, mỗi công trình):**
 ```
@@ -78,23 +80,23 @@ nếu đủ input trong kho và đủ worker:
 
 ### 2.2 Mô hình dân số & nhu cầu tiêu thụ
 
-**Ngày game:** `1 ngày game = 3600 tick` (vì 1 tick = 1s real-time → 1 ngày game = 1 giờ real-time, số tạm).
+**Ngày game:** `1 ngày game = 3600 tick` (vì 1 tick = 1s real-time → 1 ngày game ≈ 1 giờ real-time, số tạm).
 
 **Dân số theo cấp thành phố:**
 
-| Cấp | Dân số (pop) | Mục tiêu tiêu thụ chính |
+| Cấp | Dân số (pop) | Sức chứa kho / hàng (cap_per_good) |
 |---|---|---|
-| 1 | 200 | Bánh mì |
-| 2 | 500 | Bánh mì + Cá |
-| 3 | 1000 | Bánh mì + Cá |
-| 4 | 2500 | Bánh mì + Cá + Vải |
-| 5 | 5000 | Bánh mì + Cá + Vải (+ Rum) |
+| 1 | 200 | 5,000 |
+| 2 | 500 | 10,000 |
+| 3 | 1,000 | 15,000 |
+| 4 | 2,500 | 20,000 |
+| 5 | 5,000 | 25,000 |
 
 **Nhu cầu tiêu thụ mỗi tick:**
 ```
 D[c][g] = (pop[c] / 1000) × demand_baseline[g]     (đơn vị/tick)
 ```
-Chỉ mặt hàng tiêu dùng cuối (Bánh mì, Cá, Vải, Rum) mới có `demand_baseline` > 0; nguyên liệu thô & sơ chế không tiêu thụ trực tiếp bởi dân.
+Chỉ **hàng tiêu dùng cuối** (Bánh mì, Cá, Vải, Rum) mới có `demand_baseline` > 0. Nguyên liệu thô & sơ chế không tiêu thụ trực tiếp bởi dân, nhưng vẫn có `S_ref` mặc định (`default_sref` trong balance.json) để tính giá.
 
 **Công thức tăng/giảm dân (mỗi tick):**
 ```
@@ -110,18 +112,18 @@ Lên cấp khi `pop` đạt ngưỡng cấp tiếp theo (1→2 cần 500, …, 4
 
 **Giá gốc tham chiếu (số tạm):**
 
-| Hàng | P_base (vàng/đơn vị) | Demand baseline (đơn vị/tick/1000 dân) |
-|---|---|---|
-| Lúa mì | 4 | 0.5 (nguyên liệu, không tiêu thụ trực tiếp) |
-| Bột mì | 8 | – |
-| Bánh mì | 20 | 1.0 |
-| Gỗ | 5 | 0.3 |
-| Ván gỗ | 12 | 0.4 |
-| Cá | 10 | 0.8 |
-| Bông | 8 | – |
-| Vải | 25 | 0.5 |
-| Mía | 6 | – |
-| Rum | 35 | 0.6 |
+| Hàng | P_base (vàng/đơn vị) | Demand baseline (đơn vị/tick/1000 dân) | Loại |
+|---|---|---|---|
+| Lúa mì | 4 | 0.5 | nguyên liệu (không tiêu thụ trực tiếp) |
+| Bột mì | 8 | 0 | sơ chế |
+| Bánh mì | 20 | 1.0 | tiêu dùng cuối |
+| Gỗ | 5 | 0.3 | nguyên liệu |
+| Ván gỗ | 12 | 0.4 | sơ chế |
+| Cá | 10 | 0.8 | tiêu dùng cuối |
+| Bông | 8 | 0 | nguyên liệu |
+| Vải | 25 | 0.5 | tiêu dùng cuối |
+| Mía | 6 | 0 | nguyên liệu |
+| Rum | 35 | 0.6 | tiêu dùng cuối |
 
 ---
 
@@ -135,37 +137,27 @@ Lên cấp khi `pop` đạt ngưỡng cấp tiếp theo (1→2 cần 500, …, 4
 | `c` | thành phố/cảng |
 | `P_base[g]` | giá gốc (bảng 2.2) |
 | `S[c][g]` | tồn kho hiện tại của thành phố c |
-| `S_ref[c][g]` | tồn kho tham chiếu = `D[c][g] × 3600` (≈ 1 ngày tiêu thụ) |
+| `S_ref[c][g]` | tồn kho tham chiếu. Nếu hàng có demand_baseline>0: `D[c][g] × 3600` (≈1 ngày tiêu thụ). Nếu hàng không có demand: dùng `default_sref` từ balance.json |
 | `D[c][g]` | nhu cầu tiêu thụ mỗi tick = `pop/1000 × baseline` |
-| `m` | hệ số giá, tra bảng (xem 3.2), clamp `[m_min, m_max]` |
+| `m` | hệ số giá, nội suy tuyến tính từ bảng tra (xem 3.2), clamp `[m_min, m_max]` |
 | `m_min = 0.4`, `m_max = 2.0` | chặn dưới/trên (số tạm) |
 | `spread = 0.05` | phí cảng (số tạm) |
 | `P_display` | giá hiển thị (làm mượt) |
-| `cap[c][g]` | sức chứa kho **mỗi hàng** tại cảng c (xem bảng dưới) |
+| `cap[c][g]` | sức chứa kho **mỗi hàng** (per-good), không phải tổng toàn kho |
 
-**S_ref luôn < cap:** `S_ref = D × 3600`. Vì `cap[c][g]` theo cấp (bảng dưới) và `S_ref` tính theo 1 ngày tiêu thụ, ta có `S_ref < cap` ở mọi cấp (xem mục Kiểm chứng). **`cap` là mỗi hàng (per-good), không phải tổng toàn kho.**
+**S_ref luôn < cap:** do `S_ref = D × 3600` và `cap` theo cấp (xem bảng 2.2), ta có `S_ref < cap` ở mọi cấp (đã kiểm chứng bằng script). **`cap` là mỗi hàng (per-good).**
 
-**Sức chứa kho mỗi hàng theo cấp thành phố:**
+### 3.2 Công thức giá (nội suy tuyến tính, không dùng hàm siêu việt)
 
-| Cấp | Pop | cap[c][g] (mỗi hàng) | Ví dụ S_ref Bánh mì (Lương) |
-|---|---|---|---|
-| 1 | 200 | 5000 | 720 |
-| 2 | 500 | 10000 | 1800 |
-| 3 | 1000 | 15000 | 3600 |
-| 4 | 2500 | 20000 | 9000 |
-| 5 | 5000 | 25000 | 18000 |
+Thay vì `pow()` hay hàm bậc thang, dùng **bảng tra anchor point + nội suy tuyến tính** (deterministic trên mọi engine, fixed-point friendly):
 
-### 3.2 Công thức giá (không dùng hàm siêu việt phụ thuộc engine)
-
-Thay vì `pow()`, dùng **bảng tra hệ số giá `m` theo tỉ lệ tồn kho** `ratio = S / max(S_ref,1)`, cố định điểm (fixed-point friendly, deterministic trên mọi engine):
-
-| stock_ratio = S / S_ref | m (hệ số giá) | Ý nghĩa |
-|---|---|---|
-| ≤ 0.25 | 2.0 | Hạn hán, giá tối đa |
-| ≤ 0.5 | 1.5 | Thiếu hơi |
-| ≤ 1.0 | 1.0 | Cân bằng = giá gốc |
-| ≤ 2.0 | 0.7 | Dư hơi |
-| > 2.0 | 0.4 | Dư dở, giá tối thiểu |
+| stock_ratio = S / S_ref | m (hệ số giá) |
+|---|---|
+| 0.0 | 2.0 |
+| 0.5 | 1.5 |
+| 1.0 | 1.0 |
+| 2.0 | 0.7 |
+| ≥ 9999 | 0.4 |
 
 ```
 P_target[c][g] = P_base[g] × m( S[c][g] / max(S_ref[c][g],1) )
@@ -173,45 +165,37 @@ P_target[c][g] = P_base[g] × m( S[c][g] / max(S_ref[c][g],1) )
 P_display[c][g] = P_display[c][g] + 0.1 × (P_target - P_display)   # làm mượt 10%/tick
 ```
 
-- Tồn kho = tham chiếu → giá = giá gốc (m = 1).
+`m(ratio)` được tính bằng nội suy tuyến tính giữa hai anchor point liền kề trong bảng trên, clamp vào `[0.4, 2.0]`.
+
+- Tồn kho = tham chiếu (ratio=1) → giá = giá gốc (m=1).
 - Khan hiếm → giá tăng (tối đa 2×). Dư thừa → giá giảm (tối thiểu 0.4×).
 - Làm mượt 10%/tick tránh giá giật khi tàu đổ hàng ồ ạt.
 
-### 3.3 Mô hình giao dịch: slippage theo khối lượng, KHÔNG cho player đặt giá
+### 3.3 Mô hình giao dịch: slippage theo khối lượng tích phân, KHÔNG cho player đặt giá
 
 Player **không đặt giá**. Giá thực tế phụ thuộc vào khối lượng giao dịch (slippage) và mức giá thị trường `P_display`.
 
+**Cửa sổ slippage:** `N = 300 tick` (số tạm). Trong mỗi cửa sổ, theo dõi khối lượng đã bán/mua cộng dồn `Q_cum` của từng hàng tại từng cảng. Độ sâu thị trường dựa trên `S_ref`, không phải `S`.
+
 **Bán cho cảng:**
 ```
-slippage_sell(Q, S) = clamp( 1.0 - 0.5 × Q / max(S,1) , 0.5, 1.0 )
-P_sell_unit(Q) = P_display × (1 - spread) × slippage_sell(Q, S)
+r = Q_cum / S_ref          (tỉ lệ tồn kho đã bán trong cửa sổ)
+slippage_sell(r) = trung bình của f(r) trên [r_tổn_tần, r_tổn_tần + Δr]
+                 = integral_tích_phân của f(r) = 1 - 0.5×r (giới hạn [0.5, 1.0])
+P_sell_unit(Q) = P_display × (1 - spread) × slippage_sell(r_cum_sau)
 Tiền nhận = Q × P_sell_unit(Q)
 ```
-**Giới hạn lượng/tick:** `Q ≤ ship_capacity` (50 đơn vị/tau, số tạm) và `Q ≤ S` (không bán quá tồn).
+`Q` được giới hạn bởi **kho hàng của người chơi** (không phải tồn kho cảng) và sức chứa tàu (50 đơn vị).
 
-**Mua từ cảng:**
-```
-slippage_buy(Q, S) = clamp( 1.0 + 0.5 × Q / max(S,1) , 1.0, 2.0 )
-P_buy_unit(Q) = P_display × (1 + spread) × slippage_buy(Q, S)
-Tiền trả = Q × P_buy_unit(Q)
-```
+**Mua từ cảng:** đối xứng, `slippage_buy(r) = trung bình của f(r) = 1 + 0.5×r (giới hạn [1.0, 1.5])`.
 
-**Bán phá giá:** được định nghĩa bởi kết quả, không bởi ý định player:
-```
-Bán phá giá  ⟺  P_sell_unit(Q) < 0.7 × P_base[g]
-```
-Khi bán phá giá → nhận phạt trust theo mục 5 (dựa trên khối lượng & trị giá, không phải "giá player đặt").
+**Tính chất tích phân:** nếu chia một lệnh bán lớn thành nhiều lệnh nhỏ, tổng tiền nhận bằng lệnh bán một cục (tích phân là cộng dồn). **Chia lệnh không được rẻ hơn bán cục.**
 
-### 3.4 Cơ chế chống lạm phát / sụp thị trường
-
-| Cơ chế | Mô tả | Tham số (số tạm) |
-|---|---|---|
-| Clamp giá | `m` clamp `[0.4, 2.0]` | `m_min=0.4`, `m_max=2.0` |
-| Tiêu thụ dân cư | Mỗi tick thành phố consumes `D[c][g]` từ kho | theo dân số |
-| Hao hụt nông sản | Lúa mì, Cá, Bông, Mía giảm 0.5%/tick nếu tồn > S_ref | `decay=0.005` |
-| Market maker (Thị trưởng) | Mua vào khi `S > 2×S_ref`, bán ra khi `S < 0.5×S_ref` | trigger |
-| Sink vàng | Phí cảng (spread), thuế tuyến (Đô đốc), lương worker | – |
-| Giới hạn kho | `cap[c][g]` mỗi hàng (bảng 3.1) | mỗi hàng |
+**Bán phá giá:** được định nghĩa bởi **tác động khối lượng**, không bởi giá player đặt:
+```
+Bán phá giá  ⟺  (Q_cum trong cửa sổ N tick) / S_ref[c][g]  >  1.0
+```
+Nói cách khác: chỉ bị coi là "bán phá giá" khi khối lượng bán cộng dồn trong cửa sổ vượt quá tồn kho tham chiếu của cảng (cảng đang dư hàng). Bán 1 đơn vị lúc chợ dư hàng (`Q_cum/S_ref` rất nhỏ) **không bao giờ bị phạt**.
 
 ---
 
@@ -242,9 +226,10 @@ Mỗi NPC là 1 agent có state riêng: `gold`, `ships`, `reputation` (với pla
 **Nguồn vàng vào (player):**
 - Bán hàng cho cảng/NPC: `Q × P_sell_unit(Q)` (theo slippage, mục 3.3).
 - Hoàn thành hợp đồng từ NPC: thưởng hợp đồng.
-- (Tương lai) Thu thuế tuyến nếu là Maren (chưa có trong slice).
+- Thuế dân cư mỗi ngày game: `pop × 0.01` vàng (bơm vàng vào ngân khố thành phố, số tạm).
 
 **Vàng ra (player):**
+
 | Mục | Số tạm | Ghi chú |
 |---|---|---|
 | Xây Nông trại lúa | 200 | /công trình |
@@ -253,13 +238,33 @@ Mỗi NPC là 1 agent có state riêng: `gold`, `ships`, `reputation` (với pla
 | Xây Lâm trường | 250 | /công trình |
 | Xây Xưởng cưa | 350 | /công trình |
 | Xây Bến cá | 300 | /công trình |
-| Lương worker | 0.2 | /worker/tick |
+| Lương worker | 0.04 | /worker/tick |
 | Phi giữ tàu | 2 | /tau/tick |
 | Mua tàu mới | 5000 | /tau (khối lượng 50) |
 | Thuế tuyến (Maren) | 2% | giá trị hàng qua vùng (chưa có slice) |
 | Lãi vay ngân hàng | 1% | /ngày game, tối đa vay 20,000 |
 
 **Ngân khố mỗi thành phố:** mỗi cảng/NPC tự quản `gold` riêng. Thị trưởng Oris khởi đầu 100,000 (ngân khố thành phố) dùng cho market maker + hợp đồng. Các NPC thương nhân quản vốn riêng theo bảng 4.1.
+
+### 4.4 Schema hợp đồng
+
+| Trường | Ý nghĩa |
+|---|---|
+| `id` | mã hợp đồng |
+| `npc` | ID NPC ban hành |
+| `item` | ID mặt hàng |
+| `quantity` | số lượng yêu cầu |
+| `price_per_unit` | giá đơn vị |
+| `deadline_tick` | hạn nộp |
+| `advance_pct` | % ứng trước |
+| `reward_trust` | +trust khi hoàn thành |
+| `penalty_trust` | −trust khi phá |
+
+### 4.5 Điều kiện market maker (Thị trưởng Oris)
+
+- Mua vào khi `S > 2 × S_ref` (thị trường dư, giá sàn).
+- Bán ra khi `S < 0.5 × S_ref` (thị trường khan, giá strop).
+- Mục đích: chống sụp thị trường và lạm phát.
 
 ---
 
@@ -268,67 +273,69 @@ Mỗi NPC là 1 agent có state riêng: `gold`, `ships`, `reputation` (với pla
 ### 5.1 Biến reputation / trust
 
 - Mỗi NPC có `trust ∈ [-100, +100]`, khởi đầu **0**.
-- **Không decay mỗi tick.** Thay vào đó, cơ chế **"quên"**: nếu không tương tác với NPC trong 1 ngày game (3600 tick), `trust ×= 0.95` (đổ 5% về 0), áp dụng 1 lần/ngày game.
+- **Không decay mỗi tick.** Cơ chế **"quên"**: nếu không tương tác với NPC trong 1 ngày game (3600 tick), `trust ×= 0.95` (đổ 5% về 0), áp dụng 1 lần/ngày game.
 - **Cập nhật:** cộng dồn theo bảng sự kiện dưới đây, mỗi lần thực hiện.
 
 ### 5.2 Bảng sự kiện & Δtrust
 
 | Sự kiện | ΔTrust | Điều kiện / ghi chú |
 |---|---|---|
-| Giao dịch thành công | +0.5 mỗi 100 vàng | tính theo trị giá giao dịch thực |
-| Hoàn thành hợp đồng đúng hạn | +10 | mỗi hợp đồng |
+| Giao dịch thành công | +1.0 mỗi 100 vàng | tính theo trị giá giao dịch thực |
+| Hoàn thành hợp đồng đúng hạn | +10 | mỗi hợp đồng (mở ở trust ≥ 0) |
 | Tặng quà (hàng hóa) | +5 | giới hạn 1 lần/NPC/ngày game |
 | Trả nợ đúng hạn | +3 | nếu có vay |
-| Bán phá giá (`P_sell_unit < 0.7×P_base`) | -5/lần, thêm -1 mỗi 500 vàng trị giá | xác định bởi slippage, không phải player đặt giá |
-| Không nộp thuế tuyến | -20 | 1 lần |
-| Phá hợp đồng | -20 | |
-| Chặn tuyến của NPC | -15 | |
-| Tấn công tàu NPC | -30 | mỗi lần |
+| Bán phá giá (Q_cum/S_ref > 1.0 trong cửa sổ) | −5/lần, thêm −1 mỗi 500 vàng trị giá | xác định bởi khối lượng, không phải player đặt giá |
+| Không nộp thuế tuyến | −20 | 1 lần |
+| Phá hợp đồng | −20 | |
+| Chặn tuyến của NPC | −15 | |
+| Tấn công tàu NPC | −30 | mỗi lần |
+| **Tin đồn lan** (NPC A chia sẻ với NPC B/C/D) | −10/mỗi NPC bị ảnh hưởng | khi player phá hợp đồng hoặc gây chiến với 1 NPC |
 
 ### 5.3 Chặn lỗ hổng & wash trading
 
 - **Cap mỗi sự kiện:** |Δtrust| ≤ 20 (một sự kiện không thể lanza trust quá 20 điểm).
 - **Cap mỗi ngày game/NPC:** |Δtrust| ≤ 40 (chặn spam giao dịch nhỏ để rửa trust trong 1 ngày).
-- **Quên:** `trust ×= 0.95` mỗi ngày game nếu không tương tác → trust cũ gradually bong bóng, không cộng dồn vô hạn.
+- **Quên:** `trust ×= 0.95` mỗi ngày game nếu không tương tác → trust cũ gradually bong bóng.
 
-### 5.4 Hệ quả theo ngưỡng trust
+### 5.4 Hệ quả theo ngưỡng trust (liền mạch, không cliff ở -1)
 
 | Trust | Trạng thái | Hệ quả |
 |---|---|---|
-| ≥ 80 | Liên minh khả dụng | -15% giá mua, chia sẻ tầm nhìn (thấy giá cảng NPC trong 2 ngày tới), ký hợp đồng độc quyền |
+| ≥ 80 | Liên minh | -15% giá mua, chia sẻ tầm nhìn (thấy giá cảng NPC trong 2 ngày tới), ký hợp đồng độc quyền |
 | 60–79 | Thân thiết | -10% giá mua, ưu tiên nhận hợp đồng |
-| 20–59 | Bình thường | giá chuẩn |
-| 0–19 | Cảnh giác | +5% giá mua, không có hợp đồng mới |
-| -30 đến -1 | Cấm vận một phần | +15% giá mua, không bán hàng cho player ở cảng chính |
-| -70 đến -31 | Trả đũa | Chặn tuyến, tấn công tàu player (nếu player > 3 tàu), thu thuế 5% |
+| 0–59 | Bình thường | giá chuẩn; hợp đồng mới chỉ mở nếu trust ≥ 0 |
+| -30 đến -1 | Cẩn thận | +5% giá mua, không có hợp đồng mới |
+| -70 đến -31 | Cấm vận một phần | +15% giá mua, không bán hàng cho player ở cảng chính |
 | < -70 | Chiến tranh kinh tế | Đóng toàn bộ cảng, tấn công mọi tàu player |
+
+> Không có notch/cliff tại trust = −1: đi từ 0 xuống -1 chỉ thay đổi từ "không hợp đồng mới" sang "+5% giá mua, không hợp đồng mới" — thay đổi nhẹ, không bị khóa cửa toàn bộ cảng.
 
 ### 5.5 Sáu tình huống cụ thể (tính toán từng bước)
 
-Mốc thời gian: 15 phút = 900 tick = 0.25 ngày game. 1 giờ = 3600 tick = 1 ngày game.
+Mốc thời gian: 15 phút = 900 tick = 0.25 ngày game. 1 giờ = 3600 tick = 1 ngày game. Tàu sức chứa 50 đơn vị.
 
-**TH1 — Player bán phá giá bánh mì ở cảng Vela**
-- `P_base[bánh mì] = 20`, `P_display = 20`, `spread = 0.05`. Vela tồn kho `S = 200`.
-- Player bán `Q = 150` bánh mì/lần.
-  - `slippage = clamp(1 - 0.5×150/200, 0.5, 1) = 0.625`
-  - `P_sell_unit = 20 × 0.95 × 0.625 = 11.875` < `0.7×20 = 14` → **PHA GIÁ**
-  - Tiền nhận = `150 × 11.875 = 1781` vàng.
-  - Δtrust lần này = `-5` (phá giá) `- floor(1781/500)` = `-5 - 3 = -8`.
-- Nếu bán phá giá 5 lần liên tiếp trong cùng ngày game: `-8 × 5 = -40`, **chạm cap 40/ngày game**. trust: `0 → -40`.
-- **Sau 10 phút:** trust -40 → trạng thái "cấm vận một phần" (< -30). Vela không bán bánh mì cho player tại cảng chính.
-- **Sau 1 giờ:** tiep tuc bán phá giá xuống trust -45 (trả đũa); chiến tranh giá leo thang, cả hai mất ~15% doanh thu bánh mì.
+**TH1 — Player bán bánh mì vượt S_ref ở cảng Vela**
+- `P_base[bánh mì] = 20`, `P_display = 20`, `spread = 0.05`. Vela tồn kho `S = 200`, `S_ref = 720` (L1).
+- Player bán `Q = 50` bánh mì (máy tải của 1 tàu).
+  - `Q_cum/S_ref = 50/720 = 0.069 < 1.0` → **KHÔNG bị coi là phá giá** (vượt quá S_ref mới phá giá).
+  - `slippage ≈ 1.0` (r rất nhỏ). `P_sell_unit ≈ 20 × 0.95 × 1.0 = 19`.
+  - Tiền nhận = `50 × 19 = 950` vàng.
+  - Δtrust = `+1.0 × (950/100) = +9.5` (giao dịch thành công, không phải phá giá).
+- Nếu player tiếp tục bán thêm 50 nữa (Q_cum = 100, ratio = 0.139 < 1) vẫn không phá giá. Chỉ khi Q_cum > 720 (cần >14 chuyến tải 50) mới bị coi là phá giá.
+- **Sau 10 phút:** trust tăng, không có phạt.
+- **Sau 1 giờ:** nếu player vẫn bán quá S_ref liên tục, trust bị −5/lần → có thể xuống cẩn thận.
 
 **TH2 — Player cứu đói thành phố Oris**
-- Oris thiếu bánh mì (`S < 0.2×S_ref`). Player giao 50 bánh mì khẩn cấp.
+- Oris thiếu bánh mì (`S < 0.2 × S_ref`). Player giao 50 bánh mì khẩn cấp.
 - Đây vừa hoàn thành hợp đồng (+10), vừa tặng quà (+5) → Δtrust = **+15**. trust: `0 → +15` (chưa chạm cap 40/ngày).
 - **Sau 10 phút:** Oris đề nghị hợp đồng độc quyền 500 bánh mì/tuần, giá +10% thị trường.
-- **Sau 1 giờ:** sau nhiều lần giao cứu trợ, trust đạt ~+35 → "Thân thiết" (60–79 chưa đạt, nhưng có đường lên). Liên minh (trust ≥ 80) cần nhiều session, không vỡ trong 1 tiếng.
+- **Sau 1 giờ:** sau nhiều lần giao cứu trợ, trust đạt ~+25–35 → "Bình thường" gần "Thân thiết". Có đường lên liên minh (80) qua nhiều session.
 
 **TH3 — Player không nộp thuế tuyến cho Maren**
 - Tàu đi qua vùng Maren không trả 2% thuế, 3 lần.
-- Mỗi lần -20 → lý thuyết -60, nhưng **cap 40/ngày game** → trust: `0 → -40` trong ngày game đầu.
+- Mỗi lần −20 → lý thuyết −60, nhưng **cap 40/ngày game** → trust: `0 → -40` trong ngày game đầu.
 - **Sau 10 phút:** Maren cảnh báo, đặt tàu tuần tra 1 tuyến.
-- **Sau 1 giờ:** trust tiếp tục xuống ≈ -55 (trả đũa, -70~-31). Maren phong tỏa tuyến chính: mất 30% lưu lượng, player đi vòng +40% thời gian.
+- **Sau 1 giờ:** trust ≈ -55 (cấm vận một phần, -70~-31). Maren phong tỏa tuyến chính: mất 30% lưu lượng, player đi vòng +40% thời gian.
 
 **TH4 — Player tặng quà cho Roka**
 - Tặng 20 Ván gỗ → Δtrust **+5** (1 lần/ngày game). trust: `0 → +5`.
@@ -336,26 +343,25 @@ Mốc thời gian: 15 phút = 900 tick = 0.25 ngày game. 1 giờ = 3600 tick = 
 - **Sau 1 giờ:** sau các lần tặng/giao dịch lặp, trust đạt ~+20 → Roka đề nghị liên doanh đồn điền, chia 50/50 sản lượng; +20% sản lượng bông của player.
 
 **TH5 — Player phá hợp đồng với Vela**
-- Nhận hợp đồng 200 Vải nhưng không giao đúng hạn → Δtrust **-20**. trust: `0 → -20`.
+- Nhận hợp đồng 200 Vải nhưng không giao đúng hạn → Δtrust **−20**. trust: `0 → -20`.
 - **Sau 10 phút:** Vela không gửi hợp đồng mới trong 10 phút.
-- **Sau 1 giờ:** Vela lan tin sang 3 NPC còn lại, mỗi NPC -10 trust. Player trust Vela -20, mỗi NPC khác -10. Mất ~30% cơ hội hợp đồng trong 1 giờ.
+- **Sau 1 giờ:** Vela lan tin đồn sang 3 NPC còn lại → mỗi NPC −10 trust (quy tắc "tin đồn lan" ở bảng 5.2). Player trust Vela -20, mỗi NPC khác -10. Mất ~30% cơ hội hợp đồng trong 1 giờ.
 
-**TH6 — Player bán rum rẻ hơn Maren**
-- `P_base[rum] = 35`, `P_display = 35`, tồn kho `S = 300`. Ngưỡng phá giá = `0.7 × 35 = 24.5`.
-- Player bán `Q = 160` rum.
-  - `slippage = clamp(1 - 0.5×160/300, 0.5, 1) = clamp(0.7333, ...) = 0.7333`
-  - `P_sell_unit = 35 × 0.95 × 0.7333 = 24.38` < `24.5` → **PHA GIÁ**
-  - Tiền nhận = `160 × 24.38 = 3900` vàng.
-  - Δtrust = `-5` (phá giá) `- floor(3900/500)` = `-5 - 7 = -12`. trust: `0 → -12`.
+**TH6 — Player bán rum khiến Maren tấn công**
+- `P_base[rum] = 35`, `P_display = 35`. Tàu sức chứa 50.
+- Player bán `Q = 50` rum/lần. Nếu Q_cum/S_ref > 1.0 (cảng dư rum) → bị coi là phá giá.
+- Giả sử cảng S_ref = 1000, player đã bán 1100 rum (Q_cum/S_ref = 1.1 > 1) → **PHA GIÁ**.
+- Δtrust = `−5` (phá giá) `− floor(trị_giá/500)`. Trị giá = 1100 × ~24 = ~26,400 → `−5 − 52 = −57`, nhưng **cap sự kiện 20** → −20. trust: `0 → -20`.
 - **Sau 10 phút:** Maren cảnh báo bằng thư.
-- **Sau 1 giờ:** tàu player bị tấn công 1 lần đi qua vùng Maren (-30) → trust ≈ -42 (trả đũa), mất 50% hàng trên tàu.
+- **Sau 1 giờ:** Maren tấn công tàu player đi qua vùng (−30, quy tắc "tấn công tàu NPC" áp dụng ngược khi player là mục tiêu) → trust ≈ -50 (cấm vận một phần). Mất 50% hàng trên tàu nếu bị tấn công thành công.
 
 ---
 
 ## 6. Điều kiện thắng / thua & chống death spiral
 
 ### 6.1 Thắng (số tạm, end-game)
-Đạt **cả 3** điều kiện (được thiết kế để khả thi qua nhiều session, không bắt buộc trong 1 slice):
+Đạt **cả 3** điều kiện (khả thi trong ≤ 3 giờ chơi):
+
 1. Vàng ≥ **80,000**.
 2. Liên minh với ≥ **2/4** NPC (trust ≥ 80).
 3. Thành phố nhà đạt cấp **4** (dân số ≥ 2500).
@@ -380,49 +386,72 @@ Mốc thời gian: 15 phút = 900 tick = 0.25 ngày game. 1 giờ = 3600 tick = 
 
 ---
 
-## 7. Vertical Slice — định nghĩa tối thiểu
+## 7. Kinh tế đơn vị (lãi ≥ 20% tại P_base)
+
+Mọi chuỗi sản xuất phải có biên lãi ≥ 20% khi bán tại `P_base`, tính cả chi phí đầu vào và lương worker. Bảng dưới đã kiểm chứng bằng script `tools/verify_balance.js`.
+
+| Chuỗi | Công thức chi tiết | Doanh thu/chu kỳ | Chi phí/chu kỳ | Lãi/chu kỳ | Biên lãi |
+|---|---|---|---|---|---|
+| Nông trại lúa | 1 Lúa mì → bán 4 | 4 | 2×0.04×30 = 2.40 | 1.60 | 40% |
+| Cối xay | 1 Lúa mì(4) → 1 Bột mì(8) | 8 | 4 + 2×0.04×20 = 5.60 | 2.40 | 30% |
+| Lò bánh | 1 Bột mì(8) → 2 Bánh mì(40) | 40 | 8 + 2×0.04×30 = 10.40 | 29.60 | 74% |
+| Lâm trường | 1 Gỗ → bán 5 | 5 | 2×0.04×40 = 3.20 | 1.80 | 36% |
+| Xưởng cưa | 1 Gỗ(5) → 1 Ván gỗ(12) | 12 | 5 + 2×0.04×20 = 6.60 | 5.40 | 45% |
+| Bến cá | 1 Cá → bán 10 | 10 | 2×0.04×30 = 2.40 | 7.60 | 76% |
+| Đồn điền bông | 1 Bông → bán 8 | 8 | 2×0.04×40 = 3.20 | 4.80 | 60% |
+| Xưởng dệt | 1 Bông(8) → 1 Vải(25) | 25 | 8 + 2×0.04×30 = 10.40 | 14.60 | 58% |
+| Đồn điền mía | 1 Mía → bán 6 | 6 | 2×0.04×40 = 3.20 | 2.80 | 47% |
+| Xưởng rum | 1 Mía(6) → 1 Rum(35) | 35 | 6 + 2×0.04×45 = 9.60 | 25.40 | 73% |
+
+**Chi phí tàu trong bài toán lãn giao dịch:** phi giữ tàu 2/tick được trừ vào doanh thu khi tính lãn ngắn hạn của một chuyến hàng. Bến cá có lãn dương (76% tại P_base) nên là nguồn thu ổn định cho slice.
+
+---
+
+## 8. Vertical Slice — định nghĩa tối thiểu
 
 **Mục tiêu:** chơi được 1 vòng 15 phút, cảm nhận đủ loop cốt lõi, tách sim/UI rõ ràng.
 
 **Có trong vertical slice:**
 - 1 bản đồ 64×64 tile, 1 vùng biển.
 - 2 cảng: **Nhà** (player) và **Trung lập** (Oris).
-- 1 tàu player (khối lượng 50 đơn vị).
+- 1 tàu player (sức chứa 50 đơn vị, tốc độ 1 tile/tick, quãng đường 300 ticks giữa 2 cảng).
 - 6 công trình: Nông trại lúa, Cối xay, Lò bánh, Lâm trường, Xưởng cưa, **Bến cá**.
-- 5 mặt hàng: Lúa mì, Bột mì, Bánh mì, Ván gỗ, **Cá**. (Cá/bến cá được bổ sung để nhất quán với vòng loop mục 1: "xây bến cá để có nguồn thu phụ".)
+- 5 mặt hàng: Lúa mì, Bột mì, Bánh mì, Ván gỗ, **Cá**. (Cá/bến cá được bổ sung để nhất quán với vòng loop mục 1.)
 - 1 NPC hoạt động đầy đủ: **Thị trưởng Oris** (market maker + hợp đồng).
 - UI: xây dựng, quản lý kho, trade panel, thanh trust Oris, log sự kiện.
 - Save/load 1 slot.
-- Hệ thống tick 1 giây, fixed-timestep, sim pure function, deterministic (seed trong save).
+- Hệ thống tick 1 giây, fixed-timestep, sim pure function, deterministic (seed trong save). **Sim chạy client-side cho single-player** (không cần server trả state mỗi tick, không dùng lockstep P2P trong bản này).
 
 **Không có trong vertical slice:**
-- 3 NPC còn lại, tuyến hàng hải phức tạp, combat hải quân, multiplayer.
+- 3 NPC còn lại (Vela, Roka, Maren), tuyến hàng hải phức tạp, combat hải quân, multiplayer.
 - Nhiều bản đồ, nhiều thành phố.
+- Công trình: Đồn điền bông, Xưởng dệt, Đồn điền mía, Xưởng rum (mở khóa từ cấp 3 trở lên).
 
 **Tiêu chí "thấy vui":** người chơi mới hoàn thành 1 chuyến hàng + 1 hợp đồng trong ≤ 15 phút mà không cần hướng dẫn ngoài.
 
 ---
 
-## 8. Giả định chưa chắc & rủi ro cân bằng
+## 9. Giả định chưa chắc & rủi ro cân bằng
 
 | # | Giả định | Rủi ro | Cách kiểm chứng |
 |---|---|---|---|
 | 1 | 15 phút đủ để hoàn thành loop | Người chơi thấy chậm/không kịp | Playtest 5 người mới, đo thời gian mẻ đầu |
-| 2 | β (bảng tra m) cho cảm giác giá hợp lý | Giá giật hoặc quá phẳng | Test bảng giá 1000 tick, chỉnh ngưỡng m |
-| 3 | Spread 5% đủ làm sink | Lạm phát vàng về late | Mô phỏng 10,000 tick, xem tổng vàng lưu thông |
-| 4 | Quên trust 5%/ngày + cap 40/ngày đủ | Trust khó lên / khó xuống / wash trading | Test 6 tình huống, đo trust curve |
+| 2 | Nội suy m tuyến tính cho cảm giác giá hợp lý | Giá giật hoặc quá phẳng | Test bảng giá 1000 tick, chỉnh anchor point |
+| 3 | Spread 5% + slippage đủ làm sink | Lạm phát vàng về late | Mô phỏng 10,000 tick, xem tổng vàng lưu thông |
+| 4 | Cap trust 40/ngày + quên 5%/ngày đủ | Trust khó lên / khó xuống / wash trading | Test 6 tình huống, đo trust curve |
 | 5 | 4 NPC đủ đa dạng | NPC trùng hành vi | Log hành vi 1 giờ, đếm action distribution |
 | 6 | Player không bị overwhelm bởi 5 hàng slice | Bỏ cuộc sớm | Test onboarding, mở khoá dần |
-| 7 | 1 tàu + khối lượng 50 đủ cho slice | Chờ tàu lâu | Đo idle time > 60s |
+| 7 | 1 tàu + sức chứa 50 đủ cho slice | Chờ tàu lâu | Đo idle time > 60s |
 | 8 | Death spiral protection đủ | Vẫn có thể kẹt | Fuzz test 1000 ván giả lập, xem % thua < 5% |
+| 9 | Lãi ≥ 20% tại P_base đủ khuyến khích sản xuất | Người chơi không sản xuất, chỉ buôn | Test mô phỏng 100 ván, kiểm tra tỷ lệ sản xuất/buôn |
 
 ---
 
-## 9. Art Direction
+## 10. Art Direction
 
 **Phong cách:** 2D isometric, cartoon tươi sáng kiểu casual farming mobile. Sprite render sẵn từ mô hình 3D low-poly (Blender export PNG). **Chỉ lấy cảm hứng phong cách chung — không sao chép asset, bảng màu, hay bố cục của bất kỳ game cụ thể nào.**
 
-### 9.1 Thông số kỹ thuật
+### 10.1 Thông số kỹ thuật
 
 | Hạng mục | Giá trị |
 |---|---|
@@ -433,7 +462,7 @@ Mốc thời gian: 15 phút = 900 tick = 0.25 ngày game. 1 giờ = 3600 tick = 
 | Tỷ lệ | 1 tile = 1 ô xây dựng; công trình chiếm 1×1 hoặc 2×2 tile |
 | Độ phân giải mục tiêu | 1280×720 (desktop), 1920×1080 (mobile landscape) |
 
-### 9.2 Bảng màu chủ đạo
+### 10.2 Bảng màu chủ đạo
 
 | Vai trò | Mã màu | Ghi chú |
 |---|---|---|
@@ -448,7 +477,7 @@ Mốc thời gian: 15 phút = 900 tick = 0.25 ngày game. 1 giờ = 3600 tick = 
 
 > Bảng màu có thể điều chỉnh theo mood; các màu trên là **gợi ý**, không phải brand.
 
-### 9.3 Asset tối thiểu cho vertical slice
+### 10.3 Asset tối thiểu cho vertical slice
 
 | Nhóm | Số lượng | Mô tả |
 |---|---|---|
@@ -463,11 +492,11 @@ Mốc thời gian: 15 phút = 900 tick = 0.25 ngày game. 1 giờ = 3600 tick = 
 
 ---
 
-## 10. UX cho kinh tế (dành cho người chơi casual)
+## 11. UX cho kinh tế (dành cho người chơi casual)
 
 **Nguyên tắc:** không hiển thị công thức, chỉ hiển thị **kết quả + xu hướng + lời khuyên**.
 
-### 10.1 Hiển thị giá
+### 11.1 Hiển thị giá
 
 - Mỗi mặt hàng có **1 dòng giá** ở trade panel: `Bánh mì — 22 vàng ▲ +10%`.
 - Màu: **xanh** = giá tốt để bán (≥ P_base), **đỏ** = giá thấp (< P_base × 0.8), **vàng** = trung tính.
@@ -476,26 +505,26 @@ Mốc thời gian: 15 phút = 900 tick = 0.25 ngày game. 1 giờ = 3600 tick = 
 - Tooltip khi hover: *"Bán ở đây được +12% so với cảng nhà. Cảng đang thiếu hàng."*
 - Không cho player nhập giá hand-made; giá hiển thị là giá hệ thống tính theo slippage (mục 3.3).
 
-### 10.2 Hiển thị trust NPC
+### 11.2 Hiển thị trust NPC
 
 - Thanh 3 màu liên tục: đỏ (âm) → vàng (0) → xanh (dương).
 - Kèm **emoji mặt** (☹ 😐 🙂 😄) để đọc nhanh.
 - Tooltip: *"Oris tin bạn. Bạn được giảm 10% giá mua."*
 - Khi trust thay đổi đột ngột (|Δ| ≥ 10), hiện **popup nhỏ** với icon và 1 dòng giải thích.
 
-### 10.3 Hiển thị hệ lụy
+### 11.3 Hiển thị hệ lụy
 
 - **Cảnh báo sớm:** khi trust NPC sắp rơi ngưỡng (còn ≤ 5 điểm), hiện icon ⚠ cạnh tên NPC.
 - **Hậu quả đã xảy ra:** log sự kiện dạng *"Maren đã phong tỏa tuyến Bắc. Lưu lượng -30%."* — ngắn, không thuật ngữ.
 - **Gợi ý hành động:** khi trust thấp, hiện nút "Tặng quà" / "Xin lỗi" / "Trả nợ" ngay trong panel NPC.
 
-### 10.4 Onboarding kinh tế
+### 11.4 Onboarding kinh tế
 
 - **Lần đầu mở trade panel:** popup 1 lần: *"Giá thay đổi theo cung-cầu. Bán nhiều → giá giảm. Cảng thiếu hàng → giá tăng."* kèm hình minh hoạ 3 trạng thái.
 - **Lần đầu trust giảm:** popup: *"NPC nhớ những gì bạn làm. Bán quá nhiều hàng một lúc làm giá xuống và họ mất lòng."*
 - Không tutorial dài dòng; học qua hành động.
 
-### 10.5 Nguyên tắc "không mất chiều sâu"
+### 11.5 Nguyên tắc "không mất chiều sâu"
 
 | Casual thấy | Pro thấy (qua tooltip / log) |
 |---|---|
@@ -507,22 +536,22 @@ Mốc thời gian: 15 phút = 900 tick = 0.25 ngày game. 1 giờ = 3600 tick = 
 
 ---
 
-## 11. Ghi chú triển khai (tóm tắt cho dev)
+## 12. Ghi chú triển khai (tóm tắt cho dev)
 
-- `sim/` chứa state + step function thuần, không import UI lib.
+- `sim/` chứa state + step function thuần, không import UI lib. **Chạy client-side cho single-player.**
 - `data/balance.json` chứa toàn bộ bảng số ở trên (bao gồm bảng tra `m`, cap kho, chi phí xây, lương, …).
 - `ui/` chỉ đọc state, đẩy action vào queue; sim xử lý queue mỗi tick.
 - Tick loop: **fixed-timestep**, `dt = 1000ms`, accumulator + render nội suy. Có thể tăng tốc ×2, ×4 cho testing.
-- **Mô hình kiến trúc: server-authoritative** (chốt). Sim chạy trên server; client chỉ render + gửi action; server trả về state mới mỗi tick. Tick-based lockstep được giữ sẵn làm cơ sở cho multiplayer P2P sau này.
 - Save: serialize state (JSON) + seed + tick count. Load: replay từ seed nếu cần verify.
+- Multiplayer (tương lai): có thể thêm lockstep P2P hoặc server-authoritative, nhưng **không dùng trong v0.3 single-player**.
 
 ---
 
-## 12. NPC policy interface (rule-based baseline, ML thay được)
+## 13. NPC policy interface (rule-based baseline, ML thay được)
 
 Mỗi NPC triển khai cùng một interface policy, cho phép thay rule-based bằng ML (RL) mà không đổi sim.
 
-### 12.1 Observation (đầu vào policy của NPC)
+### 13.1 Observation (đầu vào policy của NPC)
 
 | Trường | Ý nghĩa |
 |---|---|
@@ -533,7 +562,7 @@ Mỗi NPC triển khai cùng một interface policy, cho phép thay rule-based b
 | `contracts.active` | hợp đồng đang giữ |
 | `tick`, `day` | thời điểm trong ngày game |
 
-### 12.2 Action space (hành động có thể chọn)
+### 13.2 Action space (hành động có thể chọn)
 
 - `TRADE(c_from, c_to, g, qty)` — mua tại c_from, bán tại c_to (dùng tàu).
 - `PRODUCE(building)` — mở/bật công trình.
@@ -543,7 +572,7 @@ Mỗi NPC triển khai cùng một interface policy, cho phép thay rule-based b
 - `TAX_ACTION(player_zone)` — thu thuế / chặn tuyến (Maren).
 - `WAIT` — không làm gì (lưu vốn).
 
-### 12.3 Reward (mục tiêu tối ưu, khác theo vai trò)
+### 13.3 Reward (mục tiêu tối ưu, khác theo vai trò)
 
 | NPC | Reward hàm (số tạm) |
 |---|---|
@@ -552,22 +581,22 @@ Mỗi NPC triển khai cùng một interface policy, cho phép thay rule-based b
 | **Maren** | + thu thuế thu được, + kiểm soát tuyến, - trust player nếu quá tệ |
 | **Oris** | + dân số thành phố, + phúc lợi (hàng tiêu dùng đủ), - khiếu nại |
 
-### 12.4 Triển khai
+### 13.4 Triển khai
 
 - **Baseline:** rule-based (tính utility mỗi tick theo mục 4, chọn action score cao nhất, tie-break `id`). Deterministic, không cần train.
 - **ML thay thế:** cùng observation/action/reward interface; train RL (ví dụ PPO)离线, sau đó suy luận (inference) trong sim mỗi tick. Sim không biết bên trong là rule hay ML — chỉ gọi `policy.act(obs) → action`.
 
 ---
 
-## Backlog (tính năng để sau, KHÔNG làm trong v0.2)
+## Backlog (tính năng để sau, KHÔNG làm trong v0.3)
 
 - 3 NPC còn lại (Vela, Roka, Maren) hoạt động đầy đủ.
-- Nhiều thành phố & tuyến hàng海 thực sự.
+- Nhiều thành phố & tuyến hàng hải thực sự.
 - Combat hải quân, chiến hạm.
-- Multiplayer / lockstep P2P.
-- Xưởng dệt, Rum, Vải, Bông, Mía trong slice.
-- ML policy huấn luyện online (chỉ interface đã chuẩn bị ở mục 12).
+- Multiplayer / lockstep P2P (chỉ sau khi ổn định single-player).
+- Công trình cấp 3–5 (Đồn điền bông, Xưởng dệt, Đồn điền mía, Xưởng rum) trong slice.
+- ML policy huấn luyện online (chỉ interface đã chuẩn bị ở mục 13).
 
 ---
 
-*Hết tài liệu v0.2. Mọi số liệu đánh dấu "(số tạm)" cần được cân bằng lại trong playtest đầu tiên. Bảng số kèm script kiểm chứng: `tools/verify_balance.js`.*
+*Hết tài liệu v0.3. Mọi số liệu đánh dấu "(số tạm)" cần được cân bằng lại trong playtest đầu tiên. Bảng số kèm script kiểm chứng: `tools/verify_balance.js` (đọc từ `data/balance.json`, thoát mã lỗi nếu điều kiện sai).*

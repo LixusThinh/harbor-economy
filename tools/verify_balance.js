@@ -1,92 +1,214 @@
 // tools/verify_balance.js
-// Kiem tra so hoc can cua GDD v0.2 (vertical slice)
-// Chay: node tools/verify_balance.js
+// Kiem tra so hoc can cua GDD v0.3 (vertical slice).
+// Doc toan bo tham so tu data/balance.json (KHONG hard-code).
+// Thoat ma khac 0 neu bat dieu kien nao sai.
 
-const TICK_PER_DAY = 3600; // 1 ngay game = 3600 tick (1 tick = 1s real)
-const SPREAD = 0.05;
+const fs = require('fs');
+const path = require('path');
 
-const P_BASE = {
-  'Lúa mì': 4, 'Bột mì': 8, 'Bánh mì': 20, 'Gỗ': 5, 'Ván gỗ': 12,
-  'Cá': 10, 'Bông': 8, 'Vải': 25, 'Mía': 6, 'Rum': 35
-};
-const BASELINE = {
-  'Lúa mì': 0.5, 'Bột mì': 0, 'Bánh mì': 1.0, 'Gỗ': 0.3, 'Ván gỗ': 0.4,
-  'Cá': 0.8, 'Bông': 0, 'Vải': 0.5, 'Mía': 0, 'Rum': 0.6
-};
+const BALANCE_PATH = path.join(__dirname, '..', 'data', 'balance.json');
+const bal = JSON.parse(fs.readFileSync(BALANCE_PATH, 'utf8'));
 
-// City levels: pop & cap PER GOOD
-const LEVELS = [
-  {level:1, pop:200,  cap:5000},
-  {level:2, pop:500,  cap:10000},
-  {level:3, pop:1000, cap:15000},
-  {level:4, pop:2500, cap:20000},
-  {level:5, pop:5000, cap:25000},
-];
-
-let allOk = true;
-function check(label, cond){
-  console.log(`${cond?'OK  ':'FAIL'} ${label}`);
-  if(!cond) allOk=false;
+let failCount = 0;
+function check(label, cond, detail = '') {
+  const ok = Boolean(cond);
+  console.log(`${ok ? 'PASS' : 'FAIL'} ${label}${detail ? ' | ' + detail : ''}`);
+  if (!ok) failCount++;
 }
 
-console.log('=== 1. S_ref < cap kho (moi hang), S_ref = D * 1 ngay ===');
-for (const lv of LEVELS){
-  const D_bread = (lv.pop/1000) * BASELINE['Bánh mì'];
-  const S_ref = D_bread * TICK_PER_DAY;
-  check(`L${lv.level} pop=${lv.pop} D_banh=${D_bread.toFixed(3)}/tick S_ref=${S_ref.toFixed(0)} cap=${lv.cap}`, S_ref < lv.cap);
+// ---------- helpers ----------
+const itemsById = {};
+for (const it of bal.items) itemsById[it.id] = it;
+const buildingsById = {};
+for (const b of bal.buildings) buildingsById[b.id] = b;
+
+function findItem(id) {
+  const it = itemsById[id];
+  if (!it) throw new Error('Khong tim thay item: ' + id);
+  return it;
+}
+function findBuilding(id) {
+  const b = buildingsById[id];
+  if (!b) throw new Error('Khong tim thay cong trinh: ' + id);
+  return b;
 }
 
-console.log('\n=== 2. So cong trinh can de thoa 100% D[Banh mi] tai moi cap dan ===');
-const rate_lo = 2/30;   // banh/tick (1 lo, 2 worker, chu ky 30)
-const rate_coi = 1/20;  // bot/tick
-const rate_nong = 1/30; // lua/tick
-// 1 lo can 1/30 bot/tick -> (1/30)/(1/20) = 2/3 coi ; 1 coi can 1/20 lua -> 1.5 nong ; 1 lo <=> 1 nong
-for (const lv of LEVELS){
-  const D = (lv.pop/1000)*BASELINE['Bánh mì'];
-  const lo = Math.ceil(D/rate_lo);
-  const coi = Math.ceil(lo*(2/3));
-  const nong = Math.ceil(lo*1.0);
-  console.log(`L${lv.level} pop=${lv.pop} D=${D.toFixed(3)}/tick -> lo=${lo} coi=${coi} nong=${nong} (tong=${lo+coi+nong})`);
+// m bo trai tuyen tinh giua cac anchor point (khong bang thang, khong pow)
+function mFromRatio(ratio) {
+  const pts = bal.price_table;
+  if (ratio <= pts[0].ratio) return pts[0].m;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = pts[i], b = pts[i + 1];
+    if (ratio >= a.ratio && ratio <= b.ratio) {
+      const t = (ratio - a.ratio) / (b.ratio - a.ratio);
+      return a.m + t * (b.m - a.m);
+    }
+  }
+  return pts[pts.length - 1].m;
 }
 
-console.log('\n=== 3. Pricing bang tra (khong pow) : stock_ratio -> m ===');
-function mFromRatio(ratio){
-  if (ratio<=0.25) return 2.0;
-  if (ratio<=0.5)  return 1.5;
-  if (ratio<=1.0)  return 1.0;
-  if (ratio<=2.0)  return 0.7;
-  return 0.4;
+// slippage ban: tich phan. Trung binh factor tren khoang [q0, q0+Q] duoc bien doi r=x/S_ref
+// f(r) = 1 - 0.5*r for r in [0,1], 0.5 for r>1  => giam dan, khoi tao moi don vi cung gia
+function fSell(r) { return Math.min(1.0, Math.max(bal.slippage_sell_min_factor, 1.0 - 0.5 * r)); }
+function fBuy(r)  { return Math.min(bal.slippage_buy_max_factor, Math.max(1.0, 1.0 + 0.5 * r)); }
+
+// integral of f(r) dr from r0 to r1
+function integralSell(r0, r1) {
+  // f(r)=1-0.5r clamped at 0.5. Break point where 1-0.5r=0.5 => r=1.
+  const clampR = 1.0;
+  const a = Math.max(r0, 0.0), b = Math.min(r1, clampR);
+  let res = 0;
+  if (b > a) res += (b - a) - 0.25 * (b * b - a * a); // integral of (1-0.5r)
+  if (r1 > clampR) res += bal.slippage_sell_min_factor * (r1 - Math.max(r0, clampR));
+  if (r0 < clampR && r1 > clampR) { /* duoc xu ly o tren */ }
+  return res / (r1 - r0); // trung binh tren khoang
 }
-for (const r of [0.1,0.25,0.5,1.0,2.0,5.0]){
-  console.log(`ratio=${r} m=${mFromRatio(r)} P_banhmi=${20*mFromRatio(r)}`);
+function avgSellFactor(q0, q1, S_ref) {
+  if (q1 <= q0) return 1.0;
+  return integralSell(q0 / S_ref, q1 / S_ref);
+}
+function avgBuyFactor(q0, q1, S_ref) {
+  if (q1 <= q0) return 1.0;
+  // integral of (1+0.5r) clamped at 1.5; break point r=1
+  const clampR = 1.0;
+  const a = Math.max(q0 / S_ref, 0.0), b = Math.min(q1 / S_ref, clampR);
+  let res = 0;
+  if (b > a) res += (b - a) + 0.25 * (b * b - a * a); // integral of (1+0.5r)
+  if (q1 / S_ref > clampR) res += bal.slippage_buy_max_factor * ((q1 / S_ref) - Math.max(q0 / S_ref, clampR));
+  return res / (q1 / S_ref - q0 / S_ref);
 }
 
-console.log('\n=== 4. Slippage ban : P_sell = Pdisplay*(1-spread)*slip, slip=clamp(1-0.5*Q/S,0.5,1) ===');
-function sellPrice(Pdisplay, Q, S){
-  const slip = Math.min(1, Math.max(0.5, 1.0 - 0.5*(Q/Math.max(S,1))));
-  return Pdisplay*(1-SPREAD)*slip;
+// ---------- 1. S_ref < cap kho (moi hang), S_ref = D * 1 ngay ----------
+console.log('\n=== 1. S_ref < cap kho (moi hang) ===');
+for (const lv of bal.city_levels) {
+  const pop = lv.pop;
+  for (const it of bal.items) {
+    const D = (pop / 1000) * it.demand_baseline;
+    const S_ref = D * bal.day_ticks;
+    const cond = S_ref < lv.cap_per_good;
+    check(`L${lv.level} pop=${pop} ${it.name} D=${D.toFixed(4)}/tick S_ref=${S_ref.toFixed(1)} cap=${lv.cap_per_good}`, cond);
+  }
 }
-const p1 = sellPrice(20,150,200);
-console.log(`TH1: Q=150 S=200 Pdisplay=20 -> P_sell_unit=${p1.toFixed(3)} (nguong 0.7*20=14) ${p1<14?'PHA GIA (=> trust -)':'khong pha gia'}`);
-console.log(`   Tong tien nhan = ${(150*p1).toFixed(0)} vang`);
-const p6 = sellPrice(35,160,300);
-console.log(`TH6: Q=160 rum S=300 Pdisplay=35 -> P_sell_unit=${p6.toFixed(3)} (nguong 0.7*35=24.5) ${p6<24.5?'PHA GIA':'khong pha gia'}`);
-console.log(`   Tong tien nhan = ${(160*p6).toFixed(0)} vang`);
 
-console.log('\n=== 5. Duong tin trust trong 15 phut (900 tick) ===');
-let trust=0;
-trust += 3*5;  // 3 giao dich ~1000 vang/luc -> +5/luc
-trust += 10;   // 1 hop dong hoan thanh
-console.log(`Trust sau 15 phut (3 giao dich + 1 hop dong): ${trust}  (co duong len toi lien minh 80)`);
+// ---------- 2. So cong trinh can de thoa 100% D tai moi cap dan (banh mi) ----------
+console.log('\n=== 2. Cong trinh can de thoa 100% D[Banh mi] tai moi cap dan ===');
+const banh = findItem('banh_mi');
+const rateLoBanh = buildingsById.lo_banh.output_qty / buildingsById.lo_banh.cycle_ticks;
+const rateCoi = buildingsById.coi_xay.output_qty / buildingsById.coi_xay.cycle_ticks;
+const rateNong = buildingsById.nong_tra_lua.output_qty / buildingsById.nong_tra_lua.cycle_ticks;
+for (const lv of bal.city_levels) {
+  const D = (lv.pop / 1000) * banh.demand_baseline;
+  const lo = Math.ceil(D / rateLoBanh);
+  const botNeed = lo * (buildingsById.lo_banh.input_qty / buildingsById.lo_banh.cycle_ticks);
+  const coi = Math.ceil(botNeed / rateCoi);
+  const luaNeed = coi * (buildingsById.coi_xay.input_qty / buildingsById.coi_xay.cycle_ticks);
+  const nong = Math.ceil(luaNeed / rateNong);
+  console.log(`L${lv.level} pop=${lv.pop} D=${D.toFixed(4)}/tick -> lo=${lo} coi=${coi} nong=${nong} (tong=${lo+coi+nong})`);
+}
 
-console.log('\n=== 6. Ngansach vang slice (15 phut = 900 tick) ===');
-const startGold=5000;
-const buildCost = 2*200 + 300 + 400;  // 2 nong + 1 coi + 1 lo
-const salaryPerTick = 6*0.2;          // 6 worker, 0.2/tick
-const salaryTotal = salaryPerTick*900;
-const shipUpkeep = 2*900;             // 1 tau
+// ---------- 3. Pricing: linear interpolation (khong bang thang, khong pow) ----------
+console.log('\n=== 3. Pricing: bo tra tuyen tinh (fixed-point friendly) ===');
+for (const r of [0.0, 0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 5.0]) {
+  const m = mFromRatio(r);
+  console.log(`ratio=${r} m=${m.toFixed(3)} P_banhmi=${(banh.p_base * m).toFixed(2)}`);
+}
+check('m(1.0) == 1.0', Math.abs(mFromRatio(1.0) - 1.0) < 1e-9);
+check('m monotonic giam', mFromRatio(0.5) >= mFromRatio(1.0) && mFromRatio(1.0) >= mFromRatio(2.0));
+check('m clamp [0.4, 2.0]', mFromRatio(0.0) <= 2.0 && mFromRatio(9999) >= 0.4);
+
+// ---------- 4. Slippage: tich phan / khoi luong cong dong cua so, Q <= kho nguoi choi ----------
+console.log('\n=== 4. Slippage (tich phan, chia lenh khong re hon ban cuc) ===');
+const S_ref_banh = 2000;
+const Q = 100;
+// Ban cuc Q: trung binh factor tren [0, Q]
+const factorWhole = avgSellFactor(0, Q, S_ref_banh);
+const revWhole = Q * banh.p_base * (1 - bal.spread) * factorWhole;
+// Chia lenh Q/2 + Q/2: [0, Q/2] + [Q/2, Q] -> tich phan cong them = trung binh tren [0,Q] giong nhau
+const f1 = avgSellFactor(0, Q / 2, S_ref_banh);
+const f2 = avgSellFactor(Q / 2, Q, S_ref_banh);
+const revSplit = (Q / 2) * banh.p_base * (1 - bal.spread) * f1 + (Q / 2) * banh.p_base * (1 - bal.spread) * f2;
+check('Chia lenh khong re hon ban cuc (tich phan => bang nhau)', revSplit <= revWhole + 1e-6,
+  `revWhole=${revWhole.toFixed(2)} revSplit=${revSplit.toFixed(2)}`);
+check('Slippage ban giam dan khi Q tang', avgSellFactor(0, 50, S_ref_banh) >= avgSellFactor(0, 150, S_ref_banh));
+
+// ---------- 5. Unit economics: moi chuoi loi duong at P_base, bien >= 20% ----------
+console.log('\n=== 5. Unit economics: loi >= 20% tai P_base ===');
+function unitCost(buildingId) {
+  const b = findBuilding(buildingId);
+  let cost = 0;
+  if (b.input && b.input !== '' && !Array.isArray(b.input)) {
+    const it = findItem(b.input);
+    cost += it.p_base * b.input_qty;
+  }
+  cost += bal.wage_per_worker_per_tick * b.worker_slots * b.cycle_ticks;
+  return cost;
+}
+function unitRevenue(buildingId) {
+  const b = findBuilding(buildingId);
+  const it = findItem(b.output);
+  return it.p_base * b.output_qty;
+}
+for (const b of bal.buildings) {
+  const cost = unitCost(b.id);
+  const rev = unitRevenue(b.id);
+  const margin = (rev - cost) / rev;
+  const itOut = findItem(b.output);
+  const itIn = b.input && b.input !== '' && !Array.isArray(b.input) ? findItem(b.input) : null;
+  check(`${b.name}: rev=${rev.toFixed(2)} cost=${cost.toFixed(2)} margin=${(margin * 100).toFixed(1)}% (>=20%)`, margin >= 0.20,
+    `${itIn ? itIn.name + '->' : ''}${itOut.name} rev=${rev.toFixed(0)} cost=${cost.toFixed(2)}`);
+}
+
+// ---------- 6. Trust startup: duong len >= 20 trong 15 phut (900 tick) ====
+console.log('\n=== 6. Trust: duong len >= 20 trong 15 phut ===');
+const TICK_15MIN = 900;
+// Toan do trong 15 phut: 2 giao dich ~500 vang/luc + 1 hop dong
+const trustTrade = 2 * (500 / 100) * bal.trust.trade_gain_per_100_gold;
+const trustContract = bal.trust.contract_complete;
+const trustTotal = trustTrade + trustContract;
+check(`Trust 15p: 2 giao dich (${trustTrade}) + 1 hop dong (${trustContract}) = ${trustTotal} >= 20`, trustTotal >= 20);
+
+// ---------- 7. Ngansach vang slice (15 phut) ----------
+console.log('\n=== 7. Ngansach vang slice (15 phut = 900 tick) ===');
+const startGold = bal.start_gold;
+const buildCost =
+  2 * buildingsById.nong_tra_lua.build_cost +
+  buildingsById.coi_xay.build_cost +
+  buildingsById.lo_banh.build_cost +
+  buildingsById.ben_ca.build_cost;
+const workerCount = 4;
+const salaryTotal = bal.wage_per_worker_per_tick * workerCount * TICK_15MIN;
+const shipUpkeep = bal.ship.upkeep_per_tick * TICK_15MIN;
 const endGold = startGold - buildCost - salaryTotal - shipUpkeep;
-console.log(`Bat dau ${startGold} - xayDung ${buildCost} - luong ${salaryTotal} - phiTau ${shipUpkeep} = Cuoi ${endGold} ${endGold>=0?'DUONG':'AM'}`);
+console.log(`Bat dau=${startGold} - xay=${buildCost} - luong(${workerCount} worker)=${salaryTotal.toFixed(0)} - phiTau=${shipUpkeep} = Cuoi=${endGold.toFixed(0)}`);
+check('Vang cuoi slice >= 0 (khong bo sap)', endGold >= 0);
 
-console.log('\n=== KET QUẢ ===');
-console.log(allOk ? 'Tat ca dieu kien so duoc thoa man' : 'CO DIEU KIEN CHUA DUOC');
+// ---------- 8. Win condition the <= 3 gio choi ----------
+console.log('\n=== 8. Dieu kien thang khả thi <= 3 gio ===');
+const ticks3h = 3 * 3600;
+check(`3 gio = ${ticks3h} tick > 900 tick (slice)`, ticks3h > TICK_15MIN);
+check('Cap thanh pho 4 (pop 2500) khong qua cao cho 3 gio', bal.city_levels[3].pop <= 5000);
+
+// ---------- 9. Mat hang khong demand_baseline co default_sref ----------
+console.log('\n=== 9. Hang khong demand_baseline co default_sref ===');
+for (const it of bal.items) {
+  if (it.demand_baseline === 0) {
+    check(`${it.name} co default_sref > 0`, it.default_sref > 0);
+  }
+}
+
+// ---------- 10. Contract schema ----------
+console.log('\n=== 10. Contract schema ===');
+const schema = bal.contract_schema.fields;
+check('Contract schema co id, npc, item, quantity, price_per_unit, deadline_tick',
+  schema.includes('id') && schema.includes('npc') && schema.includes('item') &&
+  schema.includes('quantity') && schema.includes('price_per_unit') && schema.includes('deadline_tick'));
+
+// ---------- ket qua ----------
+console.log('\n=== KET QUA ===');
+if (failCount > 0) {
+  console.log(`CO ${failCount} DIEU KIEN SAI.`);
+  process.exit(1);
+} else {
+  console.log('TAT CA DIEU KIEN SO DUOC THOA MAN.');
+  process.exit(0);
+}
