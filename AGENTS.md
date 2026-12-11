@@ -63,7 +63,8 @@ Agents never edit `tools/gate.mjs`, `opencode.json`, `.opencode/` or this file.
 
 ## Workflow
 
-- One task per session. Start a new session (`/new`) for every task.
+- One session per group of related tasks. The reviewer still runs in a clean context
+  (its own subagent task). Use `/new` when switching task group or when the context grows large.
 - teacher plans and delegates, executor implements, reviewer verifies in a fresh context.
 - Only the executor edits files. Never two agents editing the same files.
 - No `git push`, no force operations, no deleting files without the owner's approval.
@@ -78,3 +79,13 @@ Agents never edit `tools/gate.mjs`, `opencode.json`, `.opencode/` or this file.
   report to the owner, who escalates to `opencode-go/deepseek-v4-pro` or an external reviewer.
 - Report failures honestly. Correctness beats token savings.
 - One session per group of related tasks, not one session per tiny change.
+
+## Step 2 extra acceptance (owner-approved)
+
+- T2: property-based tests with `fast-check` (devDependency) are required. Generate random
+  sequences of transactions and item transfers; assert that items and gold are conserved.
+- T2 runs the executor on `opencode-go/deepseek-v4-pro`. Before T2 starts, the teacher
+  reminds the owner to switch the executor model; after T2 PASSes, switch back to
+  `opencode-go/gpt-6-luna`.
+- T3: every population change has a cause recorded in the log; an invariant checks it.
+- T4: prices are never negative, NaN or Infinity; an invariant checks it.
