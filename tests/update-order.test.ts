@@ -58,7 +58,7 @@ describe('tick update order', () => {
     const probe: StepFn = (ctx) => {
       seenTicks.push(ctx.state.tick);
       ctx.events.push('probe-event');
-      ctx.ledger.record(ctx.state.tick, 'probe', 1, 'player');
+      ctx.ledger.faucet(ctx.state.tick, 'player', 1, 'probe');
     };
 
     const result = step(newExtendedState(1), [], [probe]);
@@ -66,6 +66,6 @@ describe('tick update order', () => {
     expect(seenTicks).toEqual([1]);
     expect(result.state.tick).toBe(1);
     expect(result.events).toEqual(['probe-event']);
-    expect(result.ledger.getEntries()).toHaveLength(1);
+    expect(result.ledger.getGold()).toHaveLength(1);
   });
 });

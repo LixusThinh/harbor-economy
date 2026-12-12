@@ -1,0 +1,209 @@
+// src/sim/invariants.ts
+// Pure, unit-testable conservation / sanity invariants. No state mutation, no
+// randomness, no wall clock. Returns a list of violations; never throws.
+//
+// All balances are integer (items) or integer milli-gold; comparisons are exact.
+
+import type {
+  CheckpointSnapshot,
+  GoldAccountId,
+  GoldLedgerEntry,
+  InvariantViolation,
+  ItemId,
+  ItemLedgerEntry,
+} from './state';
+import { BALANCE, getCityLevel } from './balance';
+
+export interface InvariantCheckInput {
+  seed: number;
+  tick: number;
+  start: CheckpointSnapshot;
+  end: CheckpointSnapshot;
+  itemEntries: ItemLedgerEntry[];
+  goldEntries: GoldLedgerEntry[];
+  cityLevel: number;
+  shipCapacity: number;
+}
+
+/** Snapshot the conserved balances of a state (gold + items per account). */
+export function snapshotBalances(s: {
+  player: { gold: number; inventory: Record<ItemId, number>; ship: { cargo: Record<ItemId, number> } };
+  city: { gold: number };
+}): CheckpointSnapshot {
+  return {
+    gold: { player: s.player.gold, oris_treasury: s.city.gold },
+    items: {
+      player: { ...s.player.inventory } as Record<ItemId, number>,
+      ship: { ...s.player.ship.cargo } as Record<ItemId, number>,
+    },
+  };
+}
+
+const REAL_GOLD_ACCOUNTS: readonly GoldAccountId[] = ['player', 'oris_treasury'];
+
+export function checkInvariants(input: InvariantCheckInput): InvariantViolation[] {
+  const violations: InvariantViolation[] = [];
+  const report = (invariant: string, entity: string, message: string): void => {
+    violations.push({
+      seed: input.seed,
+      tick: input.tick,
+      entity,
+      invariant,
+      message,
+    });
+  };
+
+  checkNegativeInventory(input, report);
+  checkItemConservation(input, report);
+  checkTransformBalance(input, report);
+  checkGoldConservation(input, report);
+  checkDuplicateTransactions(input, report);
+  checkCapacity(input, report);
+
+  return violations;
+}
+
+type Reporter = (invariant: string, entity: string, message: string) => void;
+
+function checkNegativeInventory(input: InvariantCheckInput, report: Reporter): void {
+  for (const [item, qty] of Object.entries(input.end.items.player) as [ItemId, number][]) {
+    if (qty < 0) {
+      report('negative_inventory', `player:${item}`, `player has ${qty} ${item}`);
+    }
+  }
+  for (const [item, qty] of Object.entries(input.end.items.ship) as [ItemId, number][]) {
+    if (qty < 0) {
+      report('negative_inventory', `ship:${item}`, `ship has ${qty} ${item}`);
+    }
+  }
+}
+
+function checkItemConservation(input: InvariantCheckInput, report: Reporter): void {
+  const items = new Set<ItemId>();
+  for (const key of Object.keys(input.start.items.player)) items.add(key as ItemId);
+  for (const key of Object.keys(input.start.items.ship)) items.add(key as ItemId);
+  for (const key of Object.keys(input.end.items.player)) items.add(key as ItemId);
+  for (const key of Object.keys(input.end.items.ship)) items.add(key as ItemId);
+  for (const e of input.itemEntries) items.add(e.item);
+
+  for (const item of items) {
+    const startTotal =
+      (input.start.items.player[item] || 0) + (input.start.items.ship[item] || 0);
+    const endTotal =
+      (input.end.items.player[item] || 0) + (input.end.items.ship[item] || 0);
+    let created = 0; // world -> account
+    let destroyed = 0; // account -> void
+    for (const e of input.itemEntries) {
+      if (e.item !== item) continue;
+      if (e.from === 'world') created += e.qty;
+      if (e.to === 'void') destroyed += e.qty;
+      // real->real transfers cancel globally; they are excluded by construction.
+    }
+    const expected = startTotal + created - destroyed;
+    if (endTotal !== expected) {
+      report(
+        'item_conservation',
+        item,
+        `end ${endTotal} != start ${startTotal} + created ${created} - destroyed ${destroyed} (=${expected})`
+      );
+    }
+  }
+}
+
+function checkTransformBalance(input: InvariantCheckInput, report: Reporter): void {
+  const recipes = BALANCE.buildings
+    .filter((b) => b.inputs.length > 0)
+    .map((b) => ({
+      input: b.inputs[0].item,
+      inputQty: b.inputs[0].qty,
+      output: b.output,
+      outputQty: b.output_qty,
+    }));
+
+  for (const recipe of recipes) {
+    let inputUnits = 0;
+    let outputUnits = 0;
+    for (const e of input.itemEntries) {
+      if (e.reason !== 'transformation') continue;
+      if (e.to === 'void' && e.item === recipe.input) {
+        if (e.qty % recipe.inputQty !== 0) {
+          report(
+            'transform_balance',
+            recipe.input,
+            `consumed ${e.qty} ${recipe.input}, not a multiple of recipe qty ${recipe.inputQty}`
+          );
+          continue;
+        }
+        inputUnits += e.qty / recipe.inputQty;
+      }
+      if (e.from === 'world' && e.item === recipe.output) {
+        if (e.qty % recipe.outputQty !== 0) {
+          report(
+            'transform_balance',
+            recipe.output,
+            `produced ${e.qty} ${recipe.output}, not a multiple of recipe qty ${recipe.outputQty}`
+          );
+          continue;
+        }
+        outputUnits += e.qty / recipe.outputQty;
+      }
+    }
+    if (inputUnits !== outputUnits) {
+      report(
+        'transform_balance',
+        `${recipe.input}->${recipe.output}`,
+        `recipe consumed ${inputUnits} unit(s) but produced ${outputUnits} unit(s)`
+      );
+    }
+  }
+}
+
+function checkGoldConservation(input: InvariantCheckInput, report: Reporter): void {
+  for (const account of REAL_GOLD_ACCOUNTS) {
+    const startGold =
+      account === 'player' ? input.start.gold.player : input.start.gold.oris_treasury;
+    const endGold =
+      account === 'player' ? input.end.gold.player : input.end.gold.oris_treasury;
+    let delta = 0;
+    for (const e of input.goldEntries) {
+      if (e.to === account) delta += e.amount;
+      if (e.from === account) delta -= e.amount;
+    }
+    if (endGold !== startGold + delta) {
+      report(
+        'gold_conservation',
+        account,
+        `end ${endGold} != start ${startGold} + ledger ${delta} (=${startGold + delta})`
+      );
+    }
+  }
+}
+
+function checkDuplicateTransactions(input: InvariantCheckInput, report: Reporter): void {
+  const seen = new Set<number>();
+  for (const e of input.goldEntries) {
+    if (seen.has(e.txId)) {
+      report('duplicate_transaction', e.reason, `txId ${e.txId} reused`);
+    }
+    seen.add(e.txId);
+  }
+}
+
+function checkCapacity(input: InvariantCheckInput, report: Reporter): void {
+  const capPerGood = getCityLevel(input.cityLevel).cap_per_good;
+  for (const [item, qty] of Object.entries(input.end.items.player) as [ItemId, number][]) {
+    if (qty > capPerGood) {
+      report(
+        'capacity_exceeded',
+        `player:${item}`,
+        `player has ${qty} ${item} > cap ${capPerGood}`
+      );
+    }
+  }
+  // Oris cap: Oris stock is not tracked in this slice (R6 static city), so only
+  // player and ship caps are checked here.
+  const shipTotal = Object.values(input.end.items.ship).reduce((a, b) => a + b, 0);
+  if (shipTotal > input.shipCapacity) {
+    report('capacity_exceeded', 'ship', `ship cargo ${shipTotal} > capacity ${input.shipCapacity}`);
+  }
+}

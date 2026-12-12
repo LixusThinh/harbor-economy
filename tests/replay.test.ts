@@ -5,6 +5,10 @@ import { describe, it, expect } from 'vitest';
 import { ExtendedState, newExtendedState, Action } from '@/sim/state.js';
 import { stateHash } from '@/sim/hash.js';
 import { runSimulation, replay } from '@/sim/replay.js';
+import { runReplay } from '../src/cli/run.js';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 
 function makeInitial(seed: number): ExtendedState {
   const state = newExtendedState(seed);
@@ -89,5 +93,21 @@ describe('command log replay', () => {
   it('replay rejects a log whose tick does not match the state', () => {
     const initial = makeInitial(1);
     expect(() => replay(initial, [{ tick: 5, actions: [] }])).toThrow(/does not match/);
+  });
+
+  it('runReplay throws a clear error when the command log has no hash milestones', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'harbor-replay-'));
+    const file = path.join(dir, 'log.json');
+    const cliLog = {
+      meta: { seed: 1, ticks: 10, bot: 'builder', startTick: 0 },
+      hashes: [],
+      commands: Array.from({ length: 10 }, (_, i) => ({ tick: i, actions: [] })),
+    };
+    fs.writeFileSync(file, JSON.stringify(cliLog), 'utf8');
+    try {
+      expect(() => runReplay(file)).toThrow(/no hash milestones/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

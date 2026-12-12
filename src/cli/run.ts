@@ -10,6 +10,7 @@ import { Action, ExtendedState, newExtendedState } from '../sim/state';
 import { step } from '../sim/step';
 import { stateHash } from '../sim/hash';
 import { BALANCE } from '../sim/balance';
+import { toGold } from '../sim/money';
 import { BuilderBot, LazyBot, Policy, PolicyObservation } from '../sim/policy';
 import { CommandLogEntry, HashMilestone } from '../sim/replay';
 
@@ -102,7 +103,7 @@ export function buildInitialState(seed: number): ExtendedState {
 
 function csvRow(state: ExtendedState): string {
   const bread = state.player.inventory['banh_mi'] || 0;
-  return `${state.tick},${state.player.gold},${state.city.population},${state.city.level},${state.player.buildings.length},${bread},${state.player.faucetTotal},${state.player.sinkTotal}`;
+  return `${state.tick},${toGold(state.player.gold)},${state.city.population},${state.city.level},${state.player.buildings.length},${bread},${toGold(state.player.faucetTotal)},${toGold(state.player.sinkTotal)}`;
 }
 
 function executeCommands(
@@ -136,8 +137,20 @@ function printRun(seed: number, ticks: number, botKind: string, run: ExecutedRun
 
   const lastHash = stateHash(run.finalState);
   console.log(`\n# Final hash (seed=${seed}, ticks=${ticks}, bot=${botKind}): ${lastHash}`);
-  console.log(`# Final gold: ${run.finalState.player.gold}`);
+  console.log(`# Final gold: ${toGold(run.finalState.player.gold)}`);
   console.log(`# Final pop: ${run.finalState.city.population} (level ${run.finalState.city.level})`);
+
+  printViolations(run.finalState);
+}
+
+function printViolations(state: ExtendedState): void {
+  if (state.invariantViolations.length === 0) return;
+  console.log(`# INVARIANT VIOLATIONS: ${state.invariantViolations.length}`);
+  for (const v of state.invariantViolations) {
+    console.log(
+      `#   seed=${v.seed} tick=${v.tick} entity=${v.entity} invariant=${v.invariant}: ${v.message}`
+    );
+  }
 }
 
 export function runSingle(
@@ -185,6 +198,9 @@ export function runSingle(
 export function runReplay(logPath: string, hashEvery = 1000): number {
   const recorded = JSON.parse(readFileSync(logPath, 'utf8')) as CliLog;
   const { seed, ticks, bot, startTick } = recorded.meta;
+  if (recorded.hashes.length === 0) {
+    throw new Error('replay: command log contains no hash milestones; cannot verify');
+  }
   if (recorded.commands.length !== ticks) {
     throw new Error(`replay: expected ${ticks} command entries, got ${recorded.commands.length}`);
   }
@@ -228,10 +244,11 @@ export function runReplay(logPath: string, hashEvery = 1000): number {
   return 0;
 }
 
-export function runSweep(seeds: number, ticks: number, botKind: string): void {
+export function runSweep(seeds: number, ticks: number, botKind: string): number {
   let cap4Count = 0;
   let bankruptCount = 0;
   const finalGolds: number[] = [];
+  let hadViolations = false;
 
   for (let s = 1; s <= seeds; s++) {
     let state = buildInitialState(s);
@@ -259,6 +276,15 @@ export function runSweep(seeds: number, ticks: number, botKind: string): void {
       if (!reachedCap4 && state.city.level >= 4) reachedCap4 = true;
     }
 
+    if (state.invariantViolations.length > 0) {
+      hadViolations = true;
+      for (const v of state.invariantViolations) {
+        console.log(
+          `# INVARIANT VIOLATION seed=${v.seed} tick=${v.tick} entity=${v.entity} invariant=${v.invariant}: ${v.message}`
+        );
+      }
+    }
+
     if (reachedCap4) cap4Count++;
     finalGolds.push(state.player.gold);
   }
@@ -268,7 +294,8 @@ export function runSweep(seeds: number, ticks: number, botKind: string): void {
   console.log(`# Sweep results (seeds=${seeds}, ticks=${ticks}, bot=${botKind}):`);
   console.log(`# Cap 4 reached: ${cap4Count}/${seeds} (${((cap4Count / seeds) * 100).toFixed(1)}%)`);
   console.log(`# Bankrupt: ${bankruptCount}/${seeds}`);
-  console.log(`# Median gold at tick ${ticks}: ${medianGold}`);
+  console.log(`# Median gold at tick ${ticks}: ${toGold(medianGold)}`);
+  return hadViolations ? 1 : 0;
 }
 
 export function main(argv: string[] = process.argv): number {
@@ -285,8 +312,7 @@ export function main(argv: string[] = process.argv): number {
   }
   if (args.replay) return runReplay(args.replay, hashEvery || 1000);
   if (args.sweep) {
-    runSweep(parseInt(args.seeds ?? '1000', 10), ticks, bot);
-    return 0;
+    return runSweep(parseInt(args.seeds ?? '1000', 10), ticks, bot);
   }
   runSingle(seed, ticks, bot, { hashEvery, logPath: args.log });
   return 0;

@@ -98,4 +98,26 @@ describe('state hash', () => {
     expect(stateHash(state)).toBe(first);
     expect(first).toMatch(/^[0-9a-f]{8}$/);
   });
+
+  it('is sensitive to deeply nested fields', () => {
+    const base = newExtendedState(13);
+    base.player.buildings = [
+      { id: 'nong_tra_lua', tileX: 0, tileY: 0, progress: 0, workerCount: 0 },
+    ];
+    const baseHash = stateHash(base);
+
+    const withProgress = newExtendedState(13);
+    withProgress.player.buildings = [
+      { id: 'nong_tra_lua', tileX: 0, tileY: 0, progress: 0.5, workerCount: 0 },
+    ];
+    expect(stateHash(withProgress)).not.toBe(baseHash);
+
+    const withPop = newExtendedState(13);
+    withPop.city.popSatisfiedTicks = 42;
+    expect(stateHash(withPop)).not.toBe(stateHash(newExtendedState(13)));
+
+    const withCargo = newExtendedState(13);
+    withCargo.player.ship.cargo['ca'] = 7;
+    expect(stateHash(withCargo)).not.toBe(stateHash(newExtendedState(13)));
+  });
 });

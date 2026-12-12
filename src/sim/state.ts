@@ -2,6 +2,10 @@
 // Serializable simulation state. Pure data, no methods.
 
 import type { ItemId, BuildingId, NPCId } from './balance';
+import { BALANCE } from './balance';
+
+// Re-export the id unions so other sim modules can import them from state.
+export type { ItemId, BuildingId, NPCId } from './balance';
 
 export interface BuildingInstance {
   id: BuildingId;
@@ -23,29 +27,29 @@ export interface Ship {
 }
 
 export interface PlayerAccount {
-  gold: number;
+  gold: number; // integer milli-gold (mg)
   inventory: Record<ItemId, number>;
   workerCount: number;
   workerSlotsUsed: number;
   buildings: BuildingInstance[];
   ship: Ship;
-  faucetTotal: number;
-  sinkTotal: number;
+  faucetTotal: number; // integer mg
+  sinkTotal: number; // integer mg
 }
 
 export interface CityAccount {
-  gold: number; // Oris treasury
+  gold: number; // Oris treasury, integer mg
   population: number;
   level: number;
-  faucetTotal: number;
-  sinkTotal: number;
+  faucetTotal: number; // integer mg
+  sinkTotal: number; // integer mg
   popSatisfiedTicks?: number;
   popShortageTicks?: number;
 }
 
 export interface NPCAccount {
   id: NPCId;
-  gold: number;
+  gold: number; // integer mg (static, from balance)
   inventory: Record<ItemId, number>;
   ships: number;
   trust: number; // [-100, 100]
@@ -57,6 +61,58 @@ export interface PriceState {
   stock: number; // S[c][g]
   sRef: number;
   display: number; // P_display
+}
+
+// ---- Ledger / double-entry account ids and entry shapes ----
+
+export type ItemReason =
+  | 'production'
+  | 'consumption'
+  | 'transformation'
+  | 'transfer'
+  | 'loss';
+
+export type GoldKind = 'faucet' | 'internal_transfer' | 'sink';
+
+export type GoldAccountId = 'player' | 'oris_treasury' | 'world' | 'void';
+export type ItemAccountId = 'player' | 'ship' | 'oris' | 'world' | 'void';
+
+export interface ItemLedgerEntry {
+  tick: number;
+  item: ItemId;
+  from: ItemAccountId;
+  to: ItemAccountId;
+  qty: number; // non-negative integer
+  reason: ItemReason;
+}
+
+export interface GoldLedgerEntry {
+  tick: number;
+  from: GoldAccountId;
+  to: GoldAccountId;
+  amount: number; // positive integer (Number.isSafeInteger)
+  reason: string;
+  kind: GoldKind;
+  txId: number; // monotonic, never reused
+}
+
+export interface LedgerState {
+  items: ItemLedgerEntry[];
+  gold: GoldLedgerEntry[];
+  nextTxId: number;
+}
+
+export interface CheckpointSnapshot {
+  gold: { player: number; oris_treasury: number };
+  items: { player: Record<ItemId, number>; ship: Record<ItemId, number> };
+}
+
+export interface InvariantViolation {
+  seed: number;
+  tick: number;
+  entity: string;
+  invariant: string;
+  message: string;
 }
 
 export interface SimState {
@@ -73,6 +129,16 @@ export interface SimState {
   trustDayChange: Record<NPCId, number>; // key: npcId -> change this day
   lastDay: number; // last day tick boundary processed
   eventLog: string[];
+  // Money streams that produce fractional mg per tick: key `${account}:${item}:${reason}`
+  // -> integer tenths-of-mg remainder (R10). Conserved, hashed.
+  moneyRemainder: Record<string, number>;
+  // Fractional item demand per tick: key item -> integer 1/10000-item remainder.
+  // Conserved, hashed.
+  itemDemandRemainder: Record<ItemId, number>;
+  ledger: LedgerState;
+  invariantPeriod: number;
+  invariantCheckpoint: CheckpointSnapshot;
+  invariantViolations: InvariantViolation[];
 }
 
 export interface Action {
@@ -127,7 +193,7 @@ export function newExtendedState(seed: number): ExtendedState {
     seed,
     rngState: (((seed >>> 0) | 0) || 0x9e3779b9),
     player: {
-      gold: 5000,
+      gold: BALANCE.start_gold,
       inventory: {} as Record<ItemId, number>,
       workerCount: 0,
       workerSlotsUsed: 0,
@@ -137,7 +203,7 @@ export function newExtendedState(seed: number): ExtendedState {
         x: 0,
         y: 0,
         cargo: {} as Record<ItemId, number>,
-        capacity: 50,
+        capacity: BALANCE.ship.capacity,
         atHome: true,
         atOris: false,
         ticksToArrival: 0,
@@ -146,7 +212,7 @@ export function newExtendedState(seed: number): ExtendedState {
       sinkTotal: 0,
     },
     city: {
-      gold: 100000,
+      gold: BALANCE.cash_flow.city_treasury_oris.initial_gold,
       population: 200,
       level: 1,
       faucetTotal: 0,
@@ -160,9 +226,99 @@ export function newExtendedState(seed: number): ExtendedState {
     trustDayChange: {} as Record<NPCId, number>,
     lastDay: 0,
     eventLog: [],
+    moneyRemainder: {},
+    itemDemandRemainder: {} as Record<ItemId, number>,
+    ledger: { items: [], gold: [], nextTxId: 0 },
+    invariantPeriod: 1,
+    invariantCheckpoint: {
+      gold: {
+        player: BALANCE.start_gold,
+        oris_treasury: BALANCE.cash_flow.city_treasury_oris.initial_gold,
+      },
+      items: { player: {} as Record<ItemId, number>, ship: {} as Record<ItemId, number> },
+    },
+    invariantViolations: [],
     contracts: [],
     loan: { principal: 0, interestPerDay: 0, lastInterestTick: 0 },
     commandQueue: [],
   };
 }
 
+/** Enqueue a single command to run when the state reaches `tick`. */
+export function enqueue(state: ExtendedState, tick: number, action: Action): void {
+  const entry = state.commandQueue.find((e) => e.tick === tick);
+  if (entry) {
+    entry.actions.push(action);
+  } else {
+    state.commandQueue.push({ tick, actions: [action] });
+  }
+}
+
+// ---- Readonly view for event code ----
+//
+// Economic conservation fields (gold, inventory, cargo, money remainders, ledger,
+// faucet/sink totals) are `readonly` so step/production mechanics cannot assign
+// them directly and must go through the ledger. Non-conserved fields (progress,
+// workerCount, population, prices, ship position, ...) stay mutable.
+
+export interface ReadonlyShip {
+  readonly id: string;
+  x: number;
+  y: number;
+  readonly cargo: Record<ItemId, number>;
+  readonly capacity: number;
+  atHome: boolean;
+  atOris: boolean;
+  ticksToArrival: number;
+}
+
+export interface ReadonlyNPCAccount {
+  readonly id: NPCId;
+  readonly gold: number;
+  readonly inventory: Record<ItemId, number>;
+  readonly ships: number;
+  trust: number;
+  lastInteractionTick: number;
+}
+
+export interface ReadonlyState {
+  tick: number;
+  seed: number;
+  rngState: number;
+  player: {
+    readonly gold: number;
+    readonly inventory: Record<ItemId, number>;
+    workerCount: number;
+    workerSlotsUsed: number;
+    buildings: BuildingInstance[];
+    readonly ship: ReadonlyShip;
+    readonly faucetTotal: number;
+    readonly sinkTotal: number;
+  };
+  city: {
+    readonly gold: number;
+    population: number;
+    level: number;
+    readonly faucetTotal: number;
+    readonly sinkTotal: number;
+    popSatisfiedTicks?: number;
+    popShortageTicks?: number;
+  };
+  npcs: ReadonlyNPCAccount[];
+  prices: Record<ItemId, PriceState>;
+  slippageWindow: Record<string, number>;
+  trustDayChange: Record<NPCId, number>;
+  lastDay: number;
+  eventLog: string[];
+  contracts: Contract[];
+  loan: { principal: number; interestPerDay: number; lastInterestTick: number };
+  commandQueue: QueuedCommands[];
+  readonly moneyRemainder: Record<string, number>;
+  readonly itemDemandRemainder: Record<ItemId, number>;
+  // Ledger entry lists / checkpoint / violations are bookkeeping mutated by the
+  // ledger store and the invariant checker (step 8), not by event mechanics.
+  ledger: LedgerState;
+  readonly invariantPeriod: number;
+  invariantCheckpoint: CheckpointSnapshot;
+  invariantViolations: InvariantViolation[];
+}

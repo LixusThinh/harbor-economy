@@ -5,6 +5,7 @@
 import type { Action } from './state';
 import type { BuildingId, ItemId, NPCId } from './balance';
 import { BALANCE, getBuilding } from './balance';
+import { GOLD_SCALE } from './money';
 
 export interface PolicyObservation {
   tick: number;
@@ -70,7 +71,7 @@ export class BuilderBot implements Policy {
     }
 
     // Hire workers if we have building slots unused and can afford wage
-    if (playerWorkerCount < req.worker_count && playerGold >= 100) {
+    if (playerWorkerCount < req.worker_count && playerGold >= 100 * GOLD_SCALE) {
       // Simple heuristic: hire if we have buildings that need workers
       const totalSlots = Object.values(playerBuildings).reduce(
         (sum, b) => sum + b.count * getBuilding(b.id as BuildingId).worker_slots,
@@ -128,7 +129,7 @@ export class LazyBot implements Policy {
     if (obs.playerShipAtOris && cargoTotal > 0) {
       return { type: 'UNLOAD_SHIP' };
     }
-    if (obs.playerShipAtHome && obs.playerGold >= 200 && obs.playerInventory['banh_mi'] === 0) {
+    if (obs.playerShipAtHome && obs.playerGold >= 200 * GOLD_SCALE && obs.playerInventory['banh_mi'] === 0) {
       return { type: 'BUILD', buildingId: 'lo_banh' };
     }
     return { type: 'WAIT' as any };

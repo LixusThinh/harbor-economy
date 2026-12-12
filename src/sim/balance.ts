@@ -5,6 +5,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { validateBalance } from './balance-schema';
+import { toMg } from './money';
 
 export type ItemId =
   | 'lua_mi'
@@ -246,12 +247,53 @@ export const DEFAULT_BALANCE_PATH = path.join(__dirname, '..', '..', 'data', 'ba
 
 export function loadBalance(balancePath: string = DEFAULT_BALANCE_PATH): Balance {
   const raw = fs.readFileSync(balancePath, 'utf8');
-  const data: unknown = JSON.parse(raw);
+  const data = JSON.parse(raw) as Balance;
   const errors = validateBalance(data);
   if (errors.length > 0) {
     throw new Error('balance.json is invalid:\n' + errors.join('\n'));
   }
-  return data as Balance;
+  return convertGoldToMg(data);
+}
+
+/**
+ * Convert every GOLD-denominated field to integer milli-gold (owner ruling R10).
+ * Ratios / multipliers (spread, m, demand_baseline, decay, trust modifiers,
+ * price_table m, interest_per_day, route rates) are NOT money and stay as-is.
+ */
+function convertGoldToMg(data: Balance): Balance {
+  data.start_gold = toMg(data.start_gold);
+  data.ship.upkeep_per_tick = toMg(data.ship.upkeep_per_tick);
+  data.ship.buy_cost = toMg(data.ship.buy_cost);
+  data.wage_per_worker_per_tick = toMg(data.wage_per_worker_per_tick);
+
+  for (const item of data.items) {
+    item.p_base = toMg(item.p_base);
+  }
+  for (const building of data.buildings) {
+    building.build_cost = toMg(building.build_cost);
+  }
+  for (const npc of data.npcs) {
+    npc.gold = toMg(npc.gold);
+  }
+  data.cash_flow.city_treasury_oris.initial_gold = toMg(
+    data.cash_flow.city_treasury_oris.initial_gold
+  );
+  for (const req of data.population_growth_requirements) {
+    req.build_cost = toMg(req.build_cost);
+    req.daily_wage = toMg(req.daily_wage);
+    req.faucet_income_per_day = toMg(req.faucet_income_per_day);
+  }
+  for (const flow of data.cash_flow.gold_flow_per_day_by_level) {
+    flow.faucet_gold_per_day = toMg(flow.faucet_gold_per_day);
+    flow.sink_gold_per_day = toMg(flow.sink_gold_per_day);
+    flow.net_gold_per_day = toMg(flow.net_gold_per_day);
+  }
+  data.win_conditions.gold = toMg(data.win_conditions.gold);
+  data.loan.max = toMg(data.loan.max);
+  data.loan.trigger_gold = toMg(data.loan.trigger_gold);
+  data.tax.resident_per_day_per_pop = toMg(data.tax.resident_per_day_per_pop);
+
+  return data;
 }
 
 export const BALANCE: Balance = loadBalance();

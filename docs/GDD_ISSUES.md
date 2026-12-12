@@ -86,3 +86,29 @@ Entry format:
 - Affected test/assertion (if any): none in T1 — code theo ruling thuộc T2/T3/T4
 - Interim ruling used in code: Chỗ khác còn thiếu: dùng giá trị tối thiểu hợp lý, ghi GDD_ISSUES, không dừng hỏi.
 - Status: ACCEPTED (by owner)
+
+## 2026-12-12 R9 — Lương worker (phán quyết B)
+- GDD section: §4.3: `| Lương worker | 0.04 | /worker/tick |`
+- Problem: gap — GDD nêu lương nhưng không chốt điều kiện thuê (không phí, ngưỡng khả chi), cách ghi sổ lương, và hành vi khi thiếu tiền trả lương.
+- Evidence: owner ruling B, T2, 2026-12-12 (phán quyết chủ dự án cho GDD v0.5, đã chốt). Verbatim:
+  > "HIRE_WORKER: không thu phí. Chỉ nhận lệnh khi vàng player >= lương 1 tick của toàn bộ worker sau khi thuê ((n_cũ+1) × 40 mg). Không đủ thì từ chối lệnh, ghi lý do vào command log, KHÔNG throw.
+  > Mỗi tick, ở bước kinh tế (đúng vị trí trong thứ tự cập nhật): ledger ghi player → void, amount = n_worker × 40 mg, reason 'wage', kind 'sink'. Ghi một bút toán gộp mỗi tick, không ghi từng worker.
+  > Không đủ tiền trả lương: trả cho số worker tối đa mà vàng hiện có trả được, số còn lại bị cho nghỉ theo thứ tự thuê sau nghỉ trước (deterministic), mỗi lần cho nghỉ đều ghi event. Vàng không bao giờ âm, không có nợ.
+  > Test: thuê lúc thiếu tiền thì bị từ chối; 100 tick × 5 worker = trừ đúng 20.000 mg; hết tiền thì worker bị cho nghỉ, vàng >= 0, invariant vẫn khớp."
+- Affected test/assertion (if any): none — T2 new behavior.
+- Interim ruling used in code: worker count là một số nguyên (không có danh tính từng worker) nên "thuê sau nghỉ trước" tương đương giảm đếm; lương trả đầu bước 4 (bước kinh tế) trước khi faucet; lý do từ chối/cho nghỉ ghi vào event log.
+- Status: ACCEPTED (by owner)
+
+## 2026-12-12 R10 — Vàng số nguyên theo milli-gold (phán quyết A)
+- GDD section: toàn bộ các mức tiền (start_gold, ship.upkeep_per_tick, wage_per_worker_per_tick, p_base, build_cost, ...) là số thực.
+- Problem: gap/contradiction — vàng kiểu float gây trôi số (drift), không bảo toàn chính xác.
+- Evidence: owner ruling A, T2, 2026-12-12 (phán quyết chủ dự án cho GDD v0.5, đã chốt). Verbatim:
+  > "Vàng = số nguyên theo milli-gold: 1 gold = 1000 mg (hằng GOLD_SCALE = 1000 trong một module money duy nhất).
+  > - Lúc load balance.json, đổi mọi mức tiền sang mg bằng Math.round(x*1000), rồi assert x*1000 phải gần nguyên (sai lệch < 1e-9), không thì throw. Như vậy lương 0.04 = 40, phí giữ tàu 0.5 = 500, thuế 0.01 = 10 mg/pop/ngày.
+  > - Công thức ra số lẻ (faucet D×P_base×k) thì tính bằng số nguyên rồi làm tròn xuống (floor), phần dư dồn vào một biến remainder nằm trong state cho từng dòng tiền (theo cặp tài khoản + reason). Tick sau cộng remainder vào, đủ 1 mg thì ghi sổ. Như vậy không mất hay đẻ thêm xu nào, và remainder có trong hash.
+  > - Ledger chỉ nhận số nguyên (Number.isSafeInteger, không thì throw). Invariant 'vàng tổng = đầu + faucet − sink' so bằng ĐÚNG trên số nguyên. Cấm số thực trong state.
+  > - Chỉ đổi ra gold khi hiển thị hoặc xuất CSV.
+  > - Thêm test: pop 499 cá ra 3992 mg/tick; 1000 tick của một dòng tiền lẻ, tổng ghi sổ + remainder = tổng lý thuyết."
+- Affected test/assertion (if any): T2 rewrites gold from float to integer mg; existing assertions kept (relative/behavioral); no assertion weakened.
+- Interim ruling used in code: module `src/sim/money.ts` (GOLD_SCALE=1000, toMg/toGold); loadBalance chuyển đổi toàn bộ trường tiền sang mg; faucet D×P_base×k dùng remainder lẻ (đơn vị 1/10 mg) trong state; hàng tiêu dùng lẻ dùng remainder 1/10000 đơn vị để giữ kho nguyên.
+- Status: ACCEPTED (by owner)

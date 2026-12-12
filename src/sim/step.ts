@@ -4,27 +4,27 @@
 //
 // TICK ORDER (chốt, ghi trong docs/DECISIONS.md):
 //  1. Receive player/NPC actions
-//     Drain queued entries with tick <= the pre-step tick (in queue/action
-//     order, removing them exactly once), then apply this step's `actions`.
 //  2. Production (all buildings)
 //  3. Ship movement / port arrival (route load/unload: placeholder, T5)
-//  4. Consumption + faucet (consumer pays city)
+//  4. Wages + consumption + faucet (economic step)
 //  5. Market maker (placeholder, T5) + cập nhật giá P_display
 //  6. Bộ đếm dân / tăng cấp
 //  7. "Quên" trust khi qua ngày
-//  8. Metrics + invariant (placeholder, T2/T7)
+//  8. Metrics + invariant (T2)
 //
-// Each step is a plain function; DEFAULT_STEPS lists them in the documented
-// order. `step` accepts an alternative step list for tests only, so the call
-// order can be asserted without running the real mechanics.
+// All conserved mutations (gold/inventory/cargo/remainders) go through the
+// Ledger (src/sim/ledger.ts). Event code receives a ReadonlyState so direct
+// assignment to conserved fields is a compile error.
 
-import type { ExtendedState, Action } from './state';
-import type { ItemId, NPCId } from './balance';
+import type { ExtendedState, Action, ReadonlyState, ItemId } from './state';
+import type { BuildingDef } from './balance';
 import { BALANCE, getItem, getBuilding } from './balance';
+import { GOLD_SCALE } from './money';
 import { priceTarget, smoothPrice } from './market';
 import { tickPopulation } from './population';
 import { applyTrustChange, applyDailyForget } from './trust';
 import { Ledger } from './ledger';
+import { checkInvariants, snapshotBalances } from './invariants';
 
 export interface StepResult {
   state: ExtendedState;
@@ -34,8 +34,8 @@ export interface StepResult {
 
 /** Per-tick working set shared by the eight steps. */
 export interface StepContext {
-  /** State clone being mutated this tick (tick already incremented). */
-  state: ExtendedState;
+  /** Readonly view of the state being mutated this tick (tick already incremented). */
+  state: ReadonlyState;
   /** Commands received for this tick (applied by step 1). */
   actions: Action[];
   ledger: Ledger;
@@ -51,7 +51,6 @@ export type StepFn = (ctx: StepContext) => void;
 
 /**
  * The eight tick steps, in the order fixed by docs/DECISIONS.md §1.
- * Functions are listed individually (not inlined) so tests can pin the order.
  */
 export const DEFAULT_STEPS: readonly StepFn[] = [
   applyCommands, // step 1
@@ -69,12 +68,13 @@ export function step(
   actions: Action[],
   steps: readonly StepFn[] = DEFAULT_STEPS
 ): StepResult {
-  const ledger = new Ledger();
   const events: string[] = [];
 
-  // Deep copy state for immutability
+  // Deep copy state for immutability.
   const s = cloneState(state);
   s.tick += 1;
+
+  const ledger = new Ledger(s);
 
   const ctx: StepContext = {
     state: s,
@@ -99,7 +99,7 @@ function applyCommands(ctx: StepContext): void {
   for (const entry of ctx.state.commandQueue) {
     if (entry.tick <= ctx.state.tick - 1) {
       for (const action of entry.actions) {
-        applyAction(ctx.state, action, ctx.ledger, ctx.events);
+        applyAction(ctx, action);
       }
     } else {
       pending.push(entry);
@@ -108,7 +108,7 @@ function applyCommands(ctx: StepContext): void {
   ctx.state.commandQueue = pending;
 
   for (const action of ctx.actions) {
-    applyAction(ctx.state, action, ctx.ledger, ctx.events);
+    applyAction(ctx, action);
   }
 }
 
@@ -125,43 +125,34 @@ function runProduction(ctx: StepContext): void {
     const def = getBuilding(building.id);
     const workers = building.workerCount;
 
-    if (workers > 0) {
-      const progressPerTick = workers / (def.cycle_ticks * def.worker_slots);
-      building.progress += progressPerTick;
+    if (workers <= 0) continue;
 
-      while (building.progress >= 1) {
-        // Kiểm tra input đủ kho
-        let canProduce = true;
-        if (def.inputs && def.inputs.length > 0) {
-          for (const inp of def.inputs) {
-            if ((s.player.inventory[inp.item] || 0) < inp.qty) {
-              canProduce = false;
-              break;
-            }
-          }
+    // R1: progress only accrues when every input is available AND workers > 0.
+    if (def.inputs.length > 0 && !hasAllInputs(s, def)) continue;
+
+    const progressPerTick = workers / (def.cycle_ticks * def.worker_slots);
+    building.progress += progressPerTick;
+
+    while (building.progress >= 1) {
+      // Re-check inputs before each completed cycle (a cycle may exhaust them).
+      if (def.inputs.length > 0 && !hasAllInputs(s, def)) break;
+
+      if (def.inputs.length > 0) {
+        for (const inp of def.inputs) {
+          ctx.ledger.consume(s.tick, 'player', inp.item, inp.qty, 'transformation');
         }
-        if (!canProduce) break;
-
-        // Tiêu thụ input
-        if (def.inputs && def.inputs.length > 0) {
-          for (const inp of def.inputs) {
-            s.player.inventory[inp.item] = (s.player.inventory[inp.item] || 0) - inp.qty;
-          }
-        }
-
-        // Tạo output vào kho người chơi
-        s.player.inventory[def.output] = (s.player.inventory[def.output] || 0) + def.output_qty;
-        building.progress -= 1;
+        ctx.ledger.produce(s.tick, 'player', def.output, def.output_qty, 'transformation');
+      } else {
+        ctx.ledger.produce(s.tick, 'player', def.output, def.output_qty, 'production');
       }
+      building.progress -= 1;
     }
   }
 }
 
 // ================================================================
-// STEP 3: Tau di chuyển / cập cảng
+// STEP 3: Tàu di chuyển / cập cảng
 // ================================================================
-// Load/unload theo tuyến (tàu tự xếp/dỡ hàng khi cập cảng) chưa có trong
-// slice này: NO-OP placeholder, triển khai ở T5. Chỉ có di chuyển/cập cảng.
 function runShipping(ctx: StepContext): void {
   const s = ctx.state;
   const ship = s.player.ship;
@@ -184,10 +175,13 @@ function runShipping(ctx: StepContext): void {
 }
 
 // ================================================================
-// STEP 4: Tieu thu + faucet (dan tien tien cho nguoi choi)
+// STEP 4: Lương worker + tiêu thụ + faucet (bước kinh tế)
 // ================================================================
 function runConsumptionAndFaucet(ctx: StepContext): void {
   const s = ctx.state;
+
+  payWages(ctx);
+
   const pop = s.city.population;
   const demands = getConsumableDemands(pop);
 
@@ -197,32 +191,55 @@ function runConsumptionAndFaucet(ctx: StepContext): void {
     if (d <= 0) continue;
     const stock = s.player.inventory[itemId] || 0;
     if (stock >= d) {
-      s.player.inventory[itemId] = stock - d;
-      // Faucet: thanh pho tra nguoi choi D * P_base * k
       const item = getItem(itemId);
-      const faucetAmount = d * item.p_base * BALANCE.cash_flow.faucet.consumer_payment.k;
-      s.player.gold += faucetAmount;
-      s.player.faucetTotal += faucetAmount;
-      s.city.faucetTotal += faucetAmount;
-      ctx.ledger.record(s.tick, 'consumer_payment', faucetAmount, 'player');
+      const demandTenths = Math.round(item.demand_baseline * 10);
+      ctx.ledger.consumeStream(s.tick, 'player', itemId, demandTenths, pop, 'consumption');
+      const rawTenthsMg = computeFaucetTenthsMg(itemId, pop);
+      ctx.ledger.faucetStream(s.tick, 'player', itemId, rawTenthsMg, 'consumer_payment');
     } else {
       satisfied = false;
     }
   }
 
-  // Step 6 needs this tick's satisfaction, but inventory has already been
-  // decremented, so it cannot be recomputed later in the tick.
+  // Step 6 needs this tick's satisfaction.
   ctx.scratch.satisfied = satisfied;
 }
 
+/**
+ * Worker wage (owner ruling R9): one aggregated sink per tick, amount
+ * n_worker × wage_per_worker_per_tick. If gold can't cover it, pay the largest
+ * affordable number of workers and lay off the rest (last-hired-first, which is
+ * a plain count decrement here). Gold never goes negative.
+ */
+function payWages(ctx: StepContext): void {
+  const s = ctx.state;
+  const wage = BALANCE.wage_per_worker_per_tick;
+  const n = s.player.workerCount;
+  if (n <= 0 || wage <= 0) return;
+
+  const due = n * wage;
+  const available = s.player.gold;
+  if (available >= due) {
+    ctx.ledger.sink(s.tick, 'player', due, 'wage');
+    return;
+  }
+
+  const affordableWorkers = Math.floor(available / wage);
+  if (affordableWorkers > 0) {
+    ctx.ledger.sink(s.tick, 'player', affordableWorkers * wage, 'wage');
+  }
+  const layoffs = n - affordableWorkers;
+  s.player.workerCount = affordableWorkers;
+  for (let i = 0; i < layoffs; i++) {
+    ctx.events.push(`Sa thai worker o tick ${s.tick} (khong du luong)`);
+  }
+}
+
 // ================================================================
-// STEP 5: Market maker (placeholder, T5) + Cap nhat gia P_display (lam muot)
+// STEP 5: Market maker (placeholder, T5) + Cập nhật giá P_display
 // ================================================================
 function runMarketMakerAndPrices(ctx: StepContext): void {
   const s = ctx.state;
-
-  // Market maker dùng ngân khố Oris (GDD §4.5) chưa triển khai trong T1:
-  // NO-OP placeholder, làm ở T5.
 
   const demands = getConsumableDemands(s.city.population);
   for (const itemDef of BALANCE.items) {
@@ -262,12 +279,8 @@ function runMarketMakerAndPrices(ctx: StepContext): void {
 }
 
 // ================================================================
-// STEP 6: Bo dem dan / tang cap
+// STEP 6: Bộ đếm dân / tăng cấp
 // ================================================================
-// Luat tang dan: neu 3600 tick lien tiep thoa man -> pop = floor(pop * growth_factor)
-// Neu 3600 tick lien tiep thieu -> pop = floor(pop * 0.9)
-// Mot tick sai chuoi -> reset bo dem lien tiep
-// Bo dem luu o state.city (them popSatisfiedTicks, popShortageTicks)
 function runPopulationCounters(ctx: StepContext): void {
   const s = ctx.state;
   const popResult = tickPopulation(
@@ -287,7 +300,7 @@ function runPopulationCounters(ctx: StepContext): void {
 }
 
 // ================================================================
-// STEP 7: Trust "quen" khi qua ngay
+// STEP 7: Trust "quên" khi qua ngày
 // ================================================================
 function runTrustDailyForget(ctx: StepContext): void {
   const s = ctx.state;
@@ -297,17 +310,37 @@ function runTrustDailyForget(ctx: StepContext): void {
       npc.trust = applyDailyForget(npc.trust);
     }
     s.lastDay = day;
-    s.trustDayChange = {} as Record<NPCId, number>;
+    s.trustDayChange = {} as Record<string, number>;
     ctx.events.push(`Ngay moi ${day} o tick ${s.tick}`);
   }
 }
 
 // ================================================================
-// STEP 8: Metrics + invariant (placeholder, T2/T7)
+// STEP 8: Metrics + invariant (T2)
 // ================================================================
-function runMetricsAndInvariants(_ctx: StepContext): void {
-  // Thu thập metrics và kiểm tra invariant mỗi tick sẽ được thêm ở T2/T7.
-  // NO-OP placeholder để giữ đúng vị trí trong thứ tự cập nhật.
+function runMetricsAndInvariants(ctx: StepContext): void {
+  const s = ctx.state;
+  if (s.invariantPeriod <= 0) return;
+  if (s.tick % s.invariantPeriod !== 0) return;
+
+  const start = s.invariantCheckpoint;
+  const end = snapshotBalances(s);
+  const violations = checkInvariants({
+    seed: s.seed,
+    tick: s.tick,
+    start,
+    end,
+    itemEntries: s.ledger.items,
+    goldEntries: s.ledger.gold,
+    cityLevel: s.city.level,
+    shipCapacity: s.player.ship.capacity,
+  });
+  if (violations.length > 0) {
+    for (const v of violations) s.invariantViolations.push(v);
+  }
+  // Reset checkpoint + accumulator after the check (deterministic cadence).
+  s.invariantCheckpoint = end;
+  ctx.ledger.clearEntries();
 }
 
 function getConsumableDemands(pop: number): Record<ItemId, number> {
@@ -319,13 +352,29 @@ function getConsumableDemands(pop: number): Record<ItemId, number> {
   return demands;
 }
 
-function distributeWorkers(s: ExtendedState): void {
+/** Integer tenths-of-mg faucet stream for consumer payment of `itemId` at `pop`. */
+export function computeFaucetTenthsMg(itemId: ItemId, pop: number): number {
+  const item = getItem(itemId);
+  const demandTenths = Math.round(item.demand_baseline * 10);
+  const pBaseGold = Math.round(item.p_base / GOLD_SCALE);
+  const k = BALANCE.cash_flow.faucet.consumer_payment.k;
+  return Math.round(pop * demandTenths * pBaseGold * k);
+}
+
+function hasAllInputs(s: ReadonlyState, def: BuildingDef): boolean {
+  for (const inp of def.inputs) {
+    if ((s.player.inventory[inp.item] || 0) < inp.qty) return false;
+  }
+  return true;
+}
+
+function distributeWorkers(s: ReadonlyState): void {
   const buildings = s.player.buildings;
   if (buildings.length === 0) return;
 
   let remaining = s.player.workerCount;
 
-  // Lan 1: cap 1 worker cho moi cong trinh (den worker_slots)
+  // Lượt 1: cấp 1 worker cho mỗi công trình (đến worker_slots)
   for (const b of buildings) {
     if (remaining <= 0) break;
     const def = getBuilding(b.id);
@@ -334,11 +383,11 @@ function distributeWorkers(s: ExtendedState): void {
     remaining -= assign;
   }
 
-  // Lan 2: cap them worker cho cac cong trinh con cho phep
+  // Lượt 2: cấp thêm worker cho công trình còn chỗ
   for (const b of buildings) {
     if (remaining <= 0) break;
     const def = getBuilding(b.id);
-    const current = b.workerCount ?? 0;
+    const current = b.workerCount;
     const canTakeMore = def.worker_slots - current;
     if (canTakeMore > 0) {
       const assign = Math.min(canTakeMore, remaining);
@@ -346,26 +395,18 @@ function distributeWorkers(s: ExtendedState): void {
       remaining -= assign;
     }
   }
-
-  // Cong trinh con lai nhan 0 worker
-  for (const b of buildings) {
-    if (b.workerCount === undefined) b.workerCount = 0;
-  }
 }
 
-function applyAction(
-  s: ExtendedState,
-  action: Action,
-  ledger: Ledger,
-  events: string[]
-): void {
+function applyAction(ctx: StepContext, action: Action): void {
+  const s = ctx.state;
+  const ledger = ctx.ledger;
+  const events = ctx.events;
+
   switch (action.type) {
     case 'BUILD': {
       const def = getBuilding(action.buildingId!);
       if (s.player.gold >= def.build_cost) {
-        s.player.gold -= def.build_cost;
-        s.player.sinkTotal += def.build_cost;
-        ledger.record(s.tick, 'build_cost', -def.build_cost, 'player');
+        ledger.sink(s.tick, 'player', def.build_cost, 'build_cost');
         s.player.buildings.push({
           id: def.id,
           tileX: action.tileX ?? 0,
@@ -378,7 +419,15 @@ function applyAction(
       break;
     }
     case 'HIRE_WORKER': {
-      s.player.workerCount += 1;
+      const wage = BALANCE.wage_per_worker_per_tick;
+      const required = (s.player.workerCount + 1) * wage;
+      if (s.player.gold >= required) {
+        s.player.workerCount += 1;
+      } else {
+        events.push(
+          `Tu choi thue worker o tick ${s.tick}: khong du vang (can ${required} mg)`
+        );
+      }
       break;
     }
     case 'FIRE_WORKER': {
@@ -390,18 +439,20 @@ function applyAction(
     case 'LOAD_SHIP': {
       const item = action.item!;
       const qty = action.qty!;
-      if (s.player.inventory[item] >= qty && qty <= shipFreeSpace(s.player.ship)) {
-        s.player.inventory[item] -= qty;
-        s.player.ship.cargo[item] = (s.player.ship.cargo[item] || 0) + qty;
+      if ((s.player.inventory[item] || 0) >= qty && shipFreeSpace(s.player.ship) >= qty) {
+        ledger.transferItem(s.tick, item, 'player', 'ship', qty);
       }
       break;
     }
     case 'UNLOAD_SHIP': {
-      const ship = s.player.ship;
-      for (const [item, qty] of Object.entries(ship.cargo) as [ItemId, number][]) {
-        s.player.inventory[item] = (s.player.inventory[item] || 0) + qty;
+      for (const [item, qty] of Object.entries(s.player.ship.cargo) as [ItemId, number][]) {
+        if (qty <= 0) continue;
+        try {
+          ledger.transferItem(s.tick, item, 'ship', 'player', qty);
+        } catch {
+          // Player cap exceeded: leave the remainder in the ship (deterministic).
+        }
       }
-      ship.cargo = {} as Record<ItemId, number>;
       break;
     }
     case 'SEND_SHIP_TO_ORIS': {
