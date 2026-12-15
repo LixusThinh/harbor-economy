@@ -33,6 +33,10 @@ export function smoothPrice(
   return prevDisplay + alpha * (target - prevDisplay);
 }
 
+export function isValidPrice(price: number): boolean {
+  return Number.isFinite(price) && price >= 0;
+}
+
 // ---------- Slippage (integral form) ----------
 
 // f_sell(r) = 1 - 0.5*r clamped to [0.5, 1.0]
@@ -71,12 +75,14 @@ function integralBuy(r0: number, r1: number): number {
 
 export function slippageSell(q0: number, q1: number, sRef: number): number {
   if (q1 <= q0) return 1.0;
-  return integralSell(q0 / sRef, q1 / sRef);
+  const depth = Math.max(sRef, 1);
+  return integralSell(q0 / depth, q1 / depth);
 }
 
 export function slippageBuy(q0: number, q1: number, sRef: number): number {
   if (q1 <= q0) return 1.0;
-  return integralBuy(q0 / sRef, q1 / sRef);
+  const depth = Math.max(sRef, 1);
+  return integralBuy(q0 / depth, q1 / depth);
 }
 
 // ---------- Price display ----------

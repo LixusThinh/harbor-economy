@@ -3,7 +3,7 @@
 // Pure function, no side effects.
 //
 // TICK ORDER (chốt, ghi trong docs/DECISIONS.md):
-//  1. Receive player/NPC actions
+//  1. Reset a new slippage window, then receive player/NPC actions
 //  2. Production (all buildings)
 //  3. Ship movement / port arrival (route load/unload: placeholder, T5)
 //  4. Wages + consumption + faucet (economic step)
@@ -16,13 +16,12 @@
 // Ledger (src/sim/ledger.ts). Event code receives a ReadonlyState so direct
 // assignment to conserved fields is a compile error.
 
-import type { ExtendedState, Action, ReadonlyState, ItemId } from './state';
+import type { ExtendedState, Action, ReadonlyState, ItemId, PriceState } from './state';
 import type { BuildingDef } from './balance';
 import { BALANCE, getItem, getBuilding, getCityLevel } from './balance';
 import { GOLD_SCALE } from './money';
-import { priceTarget, smoothPrice } from './market';
+import { isValidPrice, priceTarget, smoothPrice } from './market';
 import {
-  getConsumableDemands,
   getDemand,
   getHouseholdConsumables,
   getLevelForPop,
@@ -48,6 +47,8 @@ export interface StepContext {
   events: string[];
   /** Values produced by an earlier step in the same tick and read by a later one. */
   scratch: {
+    /** Raw input before JSON cloning can coerce a corrupt nonfinite price to null. */
+    previousPrices: Readonly<Record<ItemId, PriceState>>;
     /** Set by step 4 (consumption), read by step 6 (population counters). */
     satisfied: boolean;
   };
@@ -87,7 +88,7 @@ export function step(
     actions,
     ledger,
     events,
-    scratch: { satisfied: true },
+    scratch: { satisfied: true, previousPrices: state.prices },
   };
 
   for (const runStep of steps) {
@@ -101,6 +102,11 @@ export function step(
 // STEP 1: Nhận hành động người chơi/NPC
 // ================================================================
 function applyCommands(ctx: StepContext): void {
+  if (ctx.state.tick % BALANCE.slippage_window_ticks === 0) {
+    for (const key of Object.keys(ctx.state.slippageWindow)) {
+      ctx.state.slippageWindow[key] = 0;
+    }
+  }
   const pending: ExtendedState['commandQueue'] = [];
   for (const entry of ctx.state.commandQueue) {
     if (entry.tick <= ctx.state.tick - 1) {
@@ -264,17 +270,11 @@ function payWages(ctx: StepContext): void {
 function runMarketMakerAndPrices(ctx: StepContext): void {
   const s = ctx.state;
 
-  const demands = getConsumableDemands(s.city.population);
-  for (const itemDef of BALANCE.items) {
-    const itemId = itemDef.id;
-    const item = getItem(itemId);
-    const d = demands[itemId] || 0;
-    let sRef: number;
-    if (d > 0) {
-      sRef = d * BALANCE.day_ticks;
-    } else {
-      sRef = item.default_sref;
-    }
+  for (const item of BALANCE.items) {
+    const itemId = item.id;
+    const sRef = item.demand_baseline > 0
+      ? getDemand(itemId, s.city.population) * BALANCE.day_ticks
+      : item.default_sref;
 
     const stock = s.player.inventory[itemId] || 0;
     const target = priceTarget(item.p_base, stock, sRef);
@@ -291,13 +291,9 @@ function runMarketMakerAndPrices(ctx: StepContext): void {
     }
     existing.stock = stock;
     existing.sRef = sRef;
-    existing.display = smoothPrice(existing.display, target);
-
-    const day = Math.floor(s.tick / BALANCE.day_ticks);
-    const windowKey = `home:${itemId}`;
-    if (day !== s.lastDay) {
-      s.slippageWindow[windowKey] = 0;
-    }
+    // The invariant reports corrupt raw input. Keep the computed display usable.
+    const previous = isValidPrice(existing.display) ? existing.display : item.p_base;
+    existing.display = smoothPrice(previous, target);
   }
 }
 
@@ -355,7 +351,10 @@ function runMetricsAndInvariants(ctx: StepContext): void {
   if (s.invariantPeriod <= 0) return;
   if (s.tick % s.invariantPeriod !== 0) return;
 
-  const start = s.invariantCheckpoint;
+  const checkpoint = s.invariantCheckpoint;
+  const start = checkpoint.tick === undefined
+    ? { ...checkpoint, tick: Math.max(0, s.tick - s.invariantPeriod) }
+    : checkpoint;
   const end = snapshotBalances(s);
   const violations = checkInvariants({
     seed: s.seed,
@@ -369,6 +368,8 @@ function runMetricsAndInvariants(ctx: StepContext): void {
     shipCapacity: s.player.ship.capacity,
     buildings: s.player.buildings.map((b) => ({ id: b.id, workerCount: b.workerCount })),
     playerWorkerCount: s.player.workerCount,
+    prices: s.prices,
+    previousPrices: ctx.scratch.previousPrices,
   });
   if (violations.length > 0) {
     for (const v of violations) s.invariantViolations.push(v);

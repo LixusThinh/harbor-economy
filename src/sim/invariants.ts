@@ -13,8 +13,10 @@ import type {
   ItemId,
   ItemLedgerEntry,
   PopulationChangeRecord,
+  PriceState,
 } from './state';
 import { BALANCE, getCityLevel, getBuilding } from './balance';
+import { isValidPrice } from './market';
 import { getLevelForPop } from './population';
 
 export interface InvariantCheckInput {
@@ -29,10 +31,13 @@ export interface InvariantCheckInput {
   shipCapacity: number;
   buildings: { id: BuildingId; workerCount: number }[];
   playerWorkerCount: number;
+  prices?: Readonly<Record<ItemId, PriceState>>;
+  previousPrices?: Readonly<Record<ItemId, PriceState>>;
 }
 
 /** Snapshot the conserved balances of a state (gold + items per account). */
 export function snapshotBalances(s: {
+  tick: number;
   player: { gold: number; inventory: Record<ItemId, number>; ship: { cargo: Record<ItemId, number> } };
   city: {
     gold: number;
@@ -42,6 +47,7 @@ export function snapshotBalances(s: {
   };
 }): CheckpointSnapshot {
   return {
+    tick: s.tick,
     gold: { player: s.player.gold, oris_treasury: s.city.gold },
     items: {
       player: { ...s.player.inventory } as Record<ItemId, number>,
@@ -75,11 +81,27 @@ export function checkInvariants(input: InvariantCheckInput): InvariantViolation[
   checkCapacity(input, report);
   checkWorkerAssignment(input, report);
   checkPopulationInvariant(input, report);
+  checkPrices(input.previousPrices, 'incoming', report);
+  checkPrices(input.prices, 'current', report);
 
   return violations;
 }
 
 type Reporter = (invariant: string, entity: string, message: string) => void;
+
+function checkPrices(
+  prices: InvariantCheckInput['prices'],
+  phase: 'incoming' | 'current',
+  report: Reporter
+): void {
+  if (!prices) return;
+  for (const item of BALANCE.items) {
+    const entry = prices[item.id];
+    if (entry && !isValidPrice(entry.display)) {
+      report('invalid_price', `home:${item.id}`, `${phase} display price ${String(entry.display)} must be finite and nonnegative`);
+    }
+  }
+}
 
 function checkNegativeInventory(input: InvariantCheckInput, report: Reporter): void {
   for (const [item, qty] of Object.entries(input.end.items.player) as [ItemId, number][]) {
@@ -235,11 +257,13 @@ function checkDuplicateTransactions(input: InvariantCheckInput, report: Reporter
 function checkCapacity(input: InvariantCheckInput, report: Reporter): void {
   const capPerGood = getCityLevel(input.start.level).cap_per_good;
   for (const [item, qty] of Object.entries(input.end.items.player) as [ItemId, number][]) {
-    if (qty > capPerGood) {
+    // A downgrade can leave legal stock above the new cap. It may only drain.
+    const limit = Math.max(capPerGood, input.start.items.player[item] ?? 0);
+    if (qty > limit) {
       report(
         'capacity_exceeded',
         `player:${item}`,
-        `player has ${qty} ${item} > cap ${capPerGood}`
+        `player has ${qty} ${item} > allowed ${limit} (level cap ${capPerGood})`
       );
     }
   }
@@ -267,11 +291,15 @@ export function checkPopulationInvariant(
     );
   }
 
-  const records = input.populationChanges.slice(input.start.populationChangesCount);
+  const checkpointCount = input.start.populationChangesCount;
+  if (input.populationChanges.length < checkpointCount) {
+    report('population_log_truncated', 'city', `population cause log has fewer than ${checkpointCount} checkpointed records`);
+  }
+  const records = input.populationChanges.slice(checkpointCount);
   if (input.end.population !== input.start.population && records.length === 0) {
     report('population_missing_cause', 'city', 'population changed without a cause record');
   }
-  if (input.end.population === input.start.population && records.length > 0) {
+  if (input.end.population === input.start.population && records.length === 1) {
     report('population_spurious_record', 'city', 'cause record exists without a population change');
   }
 
@@ -280,8 +308,12 @@ export function checkPopulationInvariant(
         records[records.length - 1].newPop !== input.end.population) {
       report('population_chain_break', 'city', 'population cause records do not match checkpoint endpoints');
     }
+    const checkpointTick = input.start.tick ?? 0;
     for (let i = 0; i < records.length; i++) {
       const record = records[i];
+      if (record.entity !== 'city') {
+        report('population_wrong_entity', 'city', `cause record ${i} has entity ${record.entity}`);
+      }
       if (i > 0 && record.prevPop !== records[i - 1].newPop) {
         report('population_chain_break', 'city', `record ${i} does not continue the preceding population`);
       }
@@ -297,8 +329,14 @@ export function checkPopulationInvariant(
           `record levels ${record.prevLevel}->${record.newLevel} do not match populations ${record.prevPop}->${record.newPop}`
         );
       }
-      if (!Number.isSafeInteger(record.tick) || record.tick < 1 || record.tick > input.tick) {
-        report('population_wrong_tick', 'city', `record tick ${record.tick} is outside 1..${input.tick}`);
+      const previousTick = i === 0 ? checkpointTick : records[i - 1].tick;
+      if (!Number.isSafeInteger(record.tick) || record.tick <= checkpointTick ||
+          record.tick <= previousTick || record.tick > input.tick) {
+        report(
+          'population_wrong_tick',
+          'city',
+          `record tick ${record.tick} must follow checkpoint ${checkpointTick} and previous tick ${previousTick}, up to ${input.tick}`
+        );
       }
       if (record.cause === 'growth') {
         const expected = Math.floor(record.prevPop * popConfig.growth_factor_per_day);

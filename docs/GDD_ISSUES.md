@@ -136,3 +136,35 @@ Entry format:
 - Affected test/assertion (if any): none.
 - Interim ruling used in code: Under R8, goods not producible in the slice are locked: they are not required for satisfaction or consumed/paid. Effective set: level 1 `[banh_mi]`; levels 2+ `[banh_mi, ca]`.
 - Status: OPEN
+
+## 2026-12-16 T3 - Stock above the lower cap after a downgrade
+- GDD section: §2.1 `| Cấp | Dân số (pop) | Sức chứa kho / hàng (cap_per_good) |` and §3.1 `` | `cap[c][g]` | sức chứa kho **mỗi hàng** (per-good), không phải tổng toàn kho | ``.
+- Problem: Gap. The lower level may change the capacity before existing stock has fallen to the new limit.
+- Evidence: Seed 50 holds 6000 wheat legally at level 2 and falls to level 1 (cap 5000). The following tick triggered `capacity_exceeded` on `player:lua_mi` without an inventory increase. See `tests/population-cause-log.test.ts`.
+- Affected test/assertion (if any): New downgrade regression.
+- Interim ruling used in code: Keep existing units. Continue to block new additions that would exceed the current cap. The checkpoint invariant allows excess carried across a downgrade to stay flat or decrease.
+- Status: OPEN
+
+## 2026-12-16 T4 - Reference stock for raw goods with a positive demand baseline
+- GDD section: §2.2 `` Nguyên liệu thô & sơ chế (Lúa mì, Bột mì, Gỗ, Ván gỗ, Bông, Mía) **không** tiêu thụ trực tiếp bởi dân, nhưng vẫn có `S_ref` mặc định (`default_sref`) để tính giá. `` and `` Nguồn sự thật cho `S_ref`: nếu `demand_baseline > 0` thì `S_ref = D × 3600`; nếu `demand_baseline = 0` thì dùng `default_sref` từ `balance.json`. **Không có trường `consumable` mâu thuẫn.** ``
+- Problem: Contradiction. Wheat, wood, and planks are raw or processed goods with a positive demand baseline.
+- Evidence: Seed 42, tick 1, wheat at population 200 used default stock 2000. The explicit formula yields `0.2 × 0.5 × 3600 = 360`. See `tests/price-table.test.ts`.
+- Affected test/assertion (if any): New market reference regression.
+- Interim ruling used in code: Apply the explicit reference-stock formula to each market item. Domestic consumption continues to use its separate eligibility rules.
+- Status: OPEN
+
+## 2026-12-16 T4 - Slippage window alignment
+- GDD section: §3.3 `` **Cửa sổ slippage:** `N = 300 tick` (số tạm). Trong mỗi cửa sổ, theo dõi khối lượng đã bán/mua cộng dồn `Q_cum` của từng hàng tại từng cảng. Độ sâu thị trường dựa trên `S_ref`, không phải `S`. ``
+- Problem: Gap. The text leaves the window alignment and boundary action order open.
+- Evidence: Seed 42 retained both test counters at tick 300 under the old daily reset. See `tests/slippage.test.ts`.
+- Affected test/assertion (if any): New boundary regression.
+- Interim ruling used in code: Use fixed windows aligned to tick 0, resetting every known port/item counter before commands at each positive multiple of the window size in `balance.json`.
+- Status: OPEN
+
+## 2026-12-16 T4 - Slippage reference of zero and averaging units
+- GDD section: §3.3 `f_sell(r) = 1.0 - 0.5 × r,  clamp vào [0.5, 1.0]       // r = Q_cum / S_ref` and `slippage_sell(q0, q1) = trung bình của f_sell(r) trên khoảng [q0/S_ref, q1/S_ref]` followed by `= (tích phân của f_sell) / (q1 - q0)`.
+- Problem: Gap and ambiguity. A city with population zero can have zero reference stock for goods with a positive demand baseline. The pseudocode uses an unnormalized denominator after describing an average over a normalized interval.
+- Evidence: A bread quote for one unit at Oris with `S_ref = 0` yielded `NaN`. See `tests/slippage.test.ts`.
+- Affected test/assertion (if any): New buy/sell and split-order regression at zero reference stock.
+- Interim ruling used in code: Reuse the one-unit denominator floor in the §3.2 target-price formula. Compute the average over the resulting normalized interval for both sides, equivalently integrating and averaging in quantity units.
+- Status: OPEN

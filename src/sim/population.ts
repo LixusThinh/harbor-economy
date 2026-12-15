@@ -50,7 +50,7 @@ export function getDemand(itemId: ItemId, pop: number): number {
   return (pop / 1000) * item.demand_baseline;
 }
 
-/** All-consumable demand is retained for market S_ref only. */
+/** Demand for the configured consumable items, independent of household unlocks. */
 export function getConsumableDemands(pop: number): Record<ItemId, number> {
   const demands = {} as Record<ItemId, number>;
   for (const itemId of BALANCE.consumable_items) {

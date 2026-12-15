@@ -119,6 +119,7 @@ export interface LedgerState {
 }
 
 export interface CheckpointSnapshot {
+  tick?: number; // absent on snapshots serialized before population tick validation
   gold: { player: number; oris_treasury: number };
   items: { player: Record<ItemId, number>; ship: Record<ItemId, number> };
   population: number;
@@ -256,6 +257,7 @@ export function newExtendedState(seed: number): ExtendedState {
     appliedCommandIds: {},
     invariantPeriod: 1,
     invariantCheckpoint: {
+      tick: 0,
       gold: {
         player: BALANCE.start_gold,
         oris_treasury: BALANCE.cash_flow.city_treasury_oris.initial_gold,

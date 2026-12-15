@@ -53,6 +53,61 @@ function violationNames(input: ReturnType<typeof inputFor>): string[] {
 }
 
 describe('population cause log invariant', () => {
+  it('rejects a cause attributed to a different city entity', () => {
+    const invalid = { ...record(), entity: 'other-city' } as unknown as PopulationChangeRecord;
+    expect(violationNames(inputFor(200, 500, [invalid], 1, 2))).toContain('population_wrong_entity');
+  });
+
+  it('rejects a new record at the tick already covered by the checkpoint', () => {
+    const input = inputFor(200, 500, [record({ tick: 9 })], 1, 2);
+    input.start.tick = 9;
+    expect(violationNames(input)).toContain('population_wrong_tick');
+  });
+
+  it.each([9, 8])('rejects repeated or out-of-order cause ticks (%i)', (tick) => {
+    const chained = record({
+      tick, prevPop: 500, newPop: 450, cause: 'decline', prevLevel: 2, newLevel: 1,
+      satisfiedStreak: 0, shortageStreak: BALANCE.population.consecutive_ticks_for_change,
+    });
+    const input = inputFor(200, 450, [record({ tick: 9 }), chained]);
+    expect(violationNames(input)).toContain('population_wrong_tick');
+  });
+
+  it('rejects truncation of previously checkpointed causes', () => {
+    const input = inputFor(500, 500, [], 2, 2);
+    input.start.populationChangesCount = 1;
+    expect(violationNames(input)).toContain('population_log_truncated');
+  });
+
+  it('accepts a valid growth and decline chain returning to the checkpoint population', () => {
+    const streak = BALANCE.population.consecutive_ticks_for_change;
+    const growth = record({ tick: streak, prevPop: 1, newPop: 2, newLevel: 1 });
+    const decline = record({
+      tick: 2 * streak, prevPop: 2, newPop: 1, cause: 'decline', newLevel: 1,
+      satisfiedStreak: 0, shortageStreak: streak,
+    });
+    const input = inputFor(1, 1, [growth, decline]);
+    input.tick = 2 * streak;
+    expect(checkInvariants(input)).toEqual([]);
+  });
+
+  it('retains legally stored goods on successive ticks after the city downgrades', () => {
+    const state = newExtendedState(50);
+    state.city.population = 500;
+    state.city.level = 2;
+    state.city.popShortageTicks = BALANCE.population.consecutive_ticks_for_change - 1;
+    state.player.inventory.lua_mi = 6000;
+    state.player.ship.cargo.lua_mi = 2;
+    state.invariantCheckpoint = snapshotBalances(state);
+
+    const downgraded = step(state, []).state;
+    const following = step(downgraded, [{ type: 'UNLOAD_SHIP' }]).state;
+    expect(downgraded.city.level).toBe(1);
+    expect(following.player.inventory.lua_mi).toBe(6000);
+    expect(following.player.ship.cargo.lua_mi).toBe(2);
+    expect(following.invariantViolations).toEqual([]);
+  });
+
   it('detects missing causes, wrong amounts, wrong cause/tick/streak, duplicates, and bad levels', () => {
     expect(violationNames(inputFor(200, 500, []))).toContain('population_missing_cause');
     expect(violationNames(inputFor(200, 501, [record({ newPop: 501 })]))).toContain('population_wrong_amount');
