@@ -19,6 +19,7 @@ function conserved(state: ReturnType<typeof newExtendedState>): boolean {
     itemEntries: state.ledger.items,
     goldEntries: state.ledger.gold,
     cityLevel: state.city.level,
+    populationChanges: state.city.populationChanges,
     shipCapacity: state.player.ship.capacity,
     buildings: state.player.buildings.map((b) => ({ id: b.id, workerCount: b.workerCount })),
     playerWorkerCount: state.player.workerCount,

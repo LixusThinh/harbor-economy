@@ -21,7 +21,13 @@ import type { BuildingDef } from './balance';
 import { BALANCE, getItem, getBuilding, getCityLevel } from './balance';
 import { GOLD_SCALE } from './money';
 import { priceTarget, smoothPrice } from './market';
-import { tickPopulation } from './population';
+import {
+  getConsumableDemands,
+  getDemand,
+  getHouseholdConsumables,
+  getLevelForPop,
+  tickPopulation,
+} from './population';
 import { applyTrustChange, applyDailyForget } from './trust';
 import { Ledger } from './ledger';
 import { checkInvariants, snapshotBalances } from './invariants';
@@ -200,12 +206,9 @@ function runConsumptionAndFaucet(ctx: StepContext): void {
   payWages(ctx);
 
   const pop = s.city.population;
-  const demands = getConsumableDemands(pop);
-
   let satisfied = true;
-  for (const itemId of BALANCE.consumable_items) {
-    const d = demands[itemId];
-    if (d <= 0) continue;
+  for (const itemId of getHouseholdConsumables(s.city.level)) {
+    const d = getDemand(itemId, pop);
     const stock = s.player.inventory[itemId] || 0;
     if (stock >= d) {
       const item = getItem(itemId);
@@ -313,9 +316,18 @@ function runPopulationCounters(ctx: StepContext): void {
   s.city.population = popResult.newPop;
   s.city.popSatisfiedTicks = popResult.consecutiveSatisfied;
   s.city.popShortageTicks = popResult.consecutiveShortage;
-  if (popResult.levelChanged) {
-    s.city.level = popResult.newLevel;
-    ctx.events.push(`Thanh pho tang cap ${s.city.level} o tick ${s.tick}`);
+  const newLevel = getLevelForPop(s.city.population);
+  if (newLevel !== s.city.level) {
+    const direction = newLevel > s.city.level ? 'tang' : 'giam';
+    s.city.level = newLevel;
+    ctx.events.push(`Thanh pho ${direction} cap ${s.city.level} o tick ${s.tick}`);
+  }
+  if (popResult.change) {
+    s.city.populationChanges.push({
+      tick: s.tick,
+      entity: 'city',
+      ...popResult.change,
+    });
   }
 }
 
@@ -353,6 +365,7 @@ function runMetricsAndInvariants(ctx: StepContext): void {
     itemEntries: s.ledger.items,
     goldEntries: s.ledger.gold,
     cityLevel: s.city.level,
+    populationChanges: s.city.populationChanges,
     shipCapacity: s.player.ship.capacity,
     buildings: s.player.buildings.map((b) => ({ id: b.id, workerCount: b.workerCount })),
     playerWorkerCount: s.player.workerCount,
@@ -363,15 +376,6 @@ function runMetricsAndInvariants(ctx: StepContext): void {
   // Reset checkpoint + accumulator after the check (deterministic cadence).
   s.invariantCheckpoint = end;
   ctx.ledger.clearEntries();
-}
-
-function getConsumableDemands(pop: number): Record<ItemId, number> {
-  const demands = {} as Record<ItemId, number>;
-  for (const itemId of BALANCE.consumable_items) {
-    const item = BALANCE.items.find((i) => i.id === itemId);
-    demands[itemId] = (pop / 1000) * item!.demand_baseline;
-  }
-  return demands;
 }
 
 /**

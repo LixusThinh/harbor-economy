@@ -5,7 +5,7 @@
 import { describe, it, expect } from 'vitest';
 import { ExtendedState, newExtendedState, Action } from '@/sim/state.js';
 import { step } from '@/sim/step.js';
-import { getCityLevel } from '@/sim/balance.js';
+import { getBuilding, getCityLevel } from '@/sim/balance.js';
 
 function makeState(seed: number, workerCount: number, pop: number = 0): ExtendedState {
   const state = newExtendedState(seed);
@@ -103,6 +103,71 @@ describe('production law', () => {
       .getItems()
       .filter((e) => e.item === 'bot_mi' && e.to === 'void');
     expect(flourConsumed).toEqual([]);
+  });
+
+  it('production resumes when a missing input becomes available again', () => {
+    const state = newExtendedState(10);
+    state.player.buildings = [
+      { id: 'lo_banh', tileX: 0, tileY: 0, progress: 0, workerCount: 0 },
+    ];
+    state.player.workerCount = 2;
+    const blocked = step(state, []).state;
+    expect(blocked.player.buildings[0].progress).toBe(0);
+    blocked.player.inventory.bot_mi = 1;
+    const resumed = step(blocked, []).state;
+    expect(resumed.player.buildings[0].progress).toBeGreaterThan(0);
+    expect(resumed.player.inventory.bot_mi).toBe(1);
+  });
+
+  it('competing mills share scarce wheat in deterministic building order', () => {
+    const state = newExtendedState(11);
+    state.city.population = 0;
+    state.player.buildings = [
+      { id: 'coi_xay', tileX: 0, tileY: 0, progress: 0, workerCount: 0 },
+      { id: 'coi_xay', tileX: 1, tileY: 0, progress: 0, workerCount: 0 },
+    ];
+    state.player.workerCount = 4;
+    state.player.inventory.lua_mi = 1;
+    let result = state;
+    for (let i = 0; i <= getBuilding('coi_xay').cycle_ticks; i++) {
+      result = step(result, []).state;
+    }
+    expect(result.player.inventory.lua_mi).toBe(0);
+    expect(result.player.inventory.bot_mi).toBe(1);
+    expect(result.player.inventory.lua_mi).toBeGreaterThanOrEqual(0);
+  });
+
+  it('produces bread through the wheat, flour, and bread chain', () => {
+    const state = newExtendedState(12);
+    state.city.population = 0;
+    state.player.buildings = [
+      { id: 'nong_tra_lua', tileX: 0, tileY: 0, progress: 0, workerCount: 0 },
+      { id: 'coi_xay', tileX: 1, tileY: 0, progress: 0, workerCount: 0 },
+      { id: 'lo_banh', tileX: 2, tileY: 0, progress: 0, workerCount: 0 },
+    ];
+    state.player.workerCount = 6;
+    let current = state;
+    const chainTicks = getBuilding('nong_tra_lua').cycle_ticks * 10;
+    for (let i = 0; i < chainTicks; i++) current = step(current, []).state;
+    expect(current.player.inventory.banh_mi).toBeGreaterThan(0);
+  });
+
+  it('production resumes after workers are rehired', () => {
+    const state = newExtendedState(13);
+    state.city.population = 0;
+    state.player.buildings = [
+      { id: 'nong_tra_lua', tileX: 0, tileY: 0, progress: 0, workerCount: 0 },
+    ];
+    state.player.workerCount = 2;
+    let current = step(state, [{ type: 'FIRE_WORKER' }, { type: 'FIRE_WORKER' }]).state;
+    expect(current.player.workerCount).toBe(0);
+    current = step(current, []).state;
+    expect(current.player.inventory.lua_mi ?? 0).toBe(0);
+    current = step(current, [{ type: 'HIRE_WORKER' }, { type: 'HIRE_WORKER' }]).state;
+    for (let i = 0; i <= getBuilding('nong_tra_lua').cycle_ticks; i++) {
+      current = step(current, []).state;
+    }
+    expect(current.player.inventory.lua_mi).toBe(1);
   });
 
   it('wheat farm produces wheat without input', () => {

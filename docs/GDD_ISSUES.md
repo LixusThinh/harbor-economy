@@ -120,3 +120,19 @@ Entry format:
 - Affected test/assertion (if any): `tests/production.test.ts` seeds `inventory['lua_mi']=10000` / `['bot_mi']=10000` vượt cap 5000 → sửa thành 1000 (seed không hợp lệ dưới cap), giữ nguyên ý nghĩa từng assertion.
 - Interim ruling used in code: `runProduction` gate cả progress accrual lẫn cycle completion bằng `outputWouldExceedCap(s, def)` dùng `getCityLevel(s.city.level).cap_per_good`; áp dụng cho cả reason 'production' và 'transformation' output.
 - Status: OPEN
+
+## 2026-12-15 T3 - Level 1 household fish assertion contradicts GDD
+- GDD section: §2.2: `Cấp 1: chỉ Bánh mì (cá chưa khai thác vì bến cá cần worker riêng).`
+- Problem: The prior level-1 satisfaction assertion required fish, contrary to the level-1-only-bread rule.
+- Evidence: `npm test -- --run tests/population.test.ts` before implementation; the old assertion checked fish at level 1. GDD §2.2 explicitly excludes fish at level 1.
+- Affected test/assertion (if any): `tests/population.test.ts` satisfaction checks all unlocked consumables, old: level 1 without fish is unsatisfied -> proposed: bread-only stock satisfies level 1; fish is required at level 2.
+- Interim ruling used in code: Level 1 only requires bread; level 2 requires bread and fish.
+- Status: OPEN
+
+## 2026-12-15 T3 - Slice-ineligible level 4+ household consumables
+- GDD section: §2.2: `Cấp 4+: thêm Vải.` and `Cấp 5+: thêm Rum.`
+- Problem: GDD adds cloth/rum to satisfaction at higher levels, but their producers unlock at levels 3–5 and are outside the vertical slice per DECISIONS.md §9.
+- Evidence: `data/balance.json`: `xuong_det.unlock_level=4`, `xuong_rum.unlock_level=5`; DECISIONS.md §9 excludes these buildings from the slice.
+- Affected test/assertion (if any): none.
+- Interim ruling used in code: Under R8, goods not producible in the slice are locked: they are not required for satisfaction or consumed/paid. Effective set: level 1 `[banh_mi]`; levels 2+ `[banh_mi, ca]`.
+- Status: OPEN

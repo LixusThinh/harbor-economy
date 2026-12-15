@@ -4,6 +4,7 @@
 import { describe, it, expect } from 'vitest';
 import { ExtendedState, newExtendedState } from '@/sim/state.js';
 import { stateHash } from '@/sim/hash.js';
+import { BALANCE } from '@/sim/balance.js';
 
 describe('state hash', () => {
   it('hashes equal states identically regardless of key insertion order', () => {
@@ -119,5 +120,26 @@ describe('state hash', () => {
     const withCargo = newExtendedState(13);
     withCargo.player.ship.cargo['ca'] = 7;
     expect(stateHash(withCargo)).not.toBe(stateHash(newExtendedState(13)));
+  });
+
+  it('serializes population cause history and includes it in the full-state hash', () => {
+    const state = newExtendedState(21);
+    state.city.populationChanges.push({
+      tick: 9,
+      entity: 'city',
+      prevPop: 200,
+      newPop: 500,
+      cause: 'growth',
+      satisfiedStreak: BALANCE.population.consecutive_ticks_for_change,
+      shortageStreak: 0,
+      prevLevel: 1,
+      newLevel: 2,
+    });
+    const restored = JSON.parse(JSON.stringify(state)) as ExtendedState;
+    expect(restored.city.populationChanges).toEqual(state.city.populationChanges);
+    expect(stateHash(restored)).toBe(stateHash(state));
+
+    restored.city.populationChanges[0].cause = 'decline';
+    expect(stateHash(restored)).not.toBe(stateHash(state));
   });
 });

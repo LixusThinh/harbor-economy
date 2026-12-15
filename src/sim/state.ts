@@ -45,6 +45,20 @@ export interface CityAccount {
   sinkTotal: number; // integer mg
   popSatisfiedTicks?: number;
   popShortageTicks?: number;
+  populationChanges: PopulationChangeRecord[];
+}
+
+export type PopulationCause = 'growth' | 'decline';
+export interface PopulationChangeRecord {
+  tick: number;
+  entity: string;
+  prevPop: number;
+  newPop: number;
+  cause: PopulationCause;
+  satisfiedStreak: number;
+  shortageStreak: number;
+  prevLevel: number;
+  newLevel: number;
 }
 
 export interface NPCAccount {
@@ -107,6 +121,9 @@ export interface LedgerState {
 export interface CheckpointSnapshot {
   gold: { player: number; oris_treasury: number };
   items: { player: Record<ItemId, number>; ship: Record<ItemId, number> };
+  population: number;
+  level: number;
+  populationChangesCount: number;
 }
 
 export interface InvariantViolation {
@@ -224,6 +241,7 @@ export function newExtendedState(seed: number): ExtendedState {
       sinkTotal: 0,
       popSatisfiedTicks: 0,
       popShortageTicks: 0,
+      populationChanges: [],
     },
     npcs: [],
     prices: {} as Record<ItemId, PriceState>,
@@ -243,6 +261,9 @@ export function newExtendedState(seed: number): ExtendedState {
         oris_treasury: BALANCE.cash_flow.city_treasury_oris.initial_gold,
       },
       items: { player: {} as Record<ItemId, number>, ship: {} as Record<ItemId, number> },
+      population: 200,
+      level: 1,
+      populationChangesCount: 0,
     },
     invariantViolations: [],
     contracts: [],
@@ -310,6 +331,7 @@ export interface ReadonlyState {
     readonly sinkTotal: number;
     popSatisfiedTicks?: number;
     popShortageTicks?: number;
+    populationChanges: PopulationChangeRecord[];
   };
   npcs: ReadonlyNPCAccount[];
   prices: Record<ItemId, PriceState>;

@@ -6,6 +6,7 @@ import { checkInvariants, snapshotBalances, type InvariantCheckInput } from '@/s
 import { newExtendedState } from '@/sim/state.js';
 import { step, DEFAULT_STEPS } from '@/sim/step.js';
 import type { ItemId } from '@/sim/state.js';
+import { BALANCE } from '@/sim/balance.js';
 
 function itemStock(...pairs: [ItemId, number][]): Record<ItemId, number> {
   const out = {} as Record<ItemId, number>;
@@ -20,14 +21,21 @@ function baseInput(overrides: Partial<InvariantCheckInput> = {}): InvariantCheck
     start: {
       gold: { player: 1000, oris_treasury: 5000 },
       items: { player: itemStock(['banh_mi', 10]), ship: itemStock() },
+      population: 200,
+      level: 1,
+      populationChangesCount: 0,
     },
     end: {
       gold: { player: 1000, oris_treasury: 5000 },
       items: { player: itemStock(['banh_mi', 10]), ship: itemStock() },
+      population: 200,
+      level: 1,
+      populationChangesCount: 0,
     },
     itemEntries: [],
     goldEntries: [],
     cityLevel: 1,
+    populationChanges: [],
     shipCapacity: 50,
     buildings: [],
     playerWorkerCount: 0,
@@ -37,6 +45,37 @@ function baseInput(overrides: Partial<InvariantCheckInput> = {}): InvariantCheck
 
 function invariants(input: InvariantCheckInput): string[] {
   return checkInvariants(input).map((v) => v.invariant);
+}
+
+function populationInput(
+  prevPop: number,
+  endPop: number,
+  populationChanges: InvariantCheckInput['populationChanges'] = [],
+  prevLevel = 1,
+  endLevel = 1
+): InvariantCheckInput {
+  const base = baseInput();
+  return {
+    ...base,
+    start: { ...base.start, population: prevPop, level: prevLevel },
+    end: { ...base.end, population: endPop, level: endLevel },
+    populationChanges,
+  };
+}
+
+function validGrowthRecord(overrides: Partial<InvariantCheckInput['populationChanges'][number]> = {}) {
+  return {
+    tick: 10,
+    entity: 'city',
+    prevPop: 200,
+    newPop: 500,
+    cause: 'growth' as const,
+    satisfiedStreak: BALANCE.population.consecutive_ticks_for_change,
+    shortageStreak: 0,
+    prevLevel: 1,
+    newLevel: 2,
+    ...overrides,
+  };
 }
 
 describe('invariant checker', () => {
@@ -100,6 +139,38 @@ describe('invariant checker', () => {
     expect(v.entity).toBe('player:banh_mi');
   });
 
+  it('uses the checkpoint level cap when a population decline lowers the current cap', () => {
+    const base = baseInput();
+    const input = {
+      ...base,
+      start: { ...base.start, level: 2 },
+      end: {
+        ...base.end,
+        level: 1,
+        population: 200,
+        items: { player: itemStock(['banh_mi', 6000]), ship: itemStock() },
+      },
+    };
+    expect(invariants(input)).not.toContain('capacity_exceeded');
+  });
+
+  it('checks population changes have correct amount, cause, streak, chain, level and validity', () => {
+    expect(invariants(populationInput(200, 500))).toContain('population_missing_cause');
+    expect(invariants(populationInput(200, 501, [validGrowthRecord({ newPop: 501 })])))
+      .toContain('population_wrong_amount');
+    expect(invariants(populationInput(200, 500, [validGrowthRecord({ satisfiedStreak: 1 })])))
+      .toContain('population_premature');
+    expect(invariants(populationInput(200, 200, [validGrowthRecord()])))
+      .toContain('population_spurious_record');
+    expect(invariants(populationInput(200, 600, [validGrowthRecord()])))
+      .toContain('population_chain_break');
+    expect(invariants(populationInput(200, 500, [], 1, 99)))
+      .toContain('population_level_mismatch');
+    expect(invariants(populationInput(200, 500, [validGrowthRecord({ newLevel: 1 })], 1, 2)))
+      .toContain('population_level_mismatch');
+    expect(invariants(populationInput(-1, -1))).toContain('population_invalid');
+  });
+
   it('catches ship cargo exceeding ship capacity', () => {
     const input = baseInput({
       end: {
@@ -130,6 +201,9 @@ describe('invariant checker', () => {
       start: {
         gold: { player: 1000, oris_treasury: 5000 },
         items: { player: itemStock(['bot_mi', 10], ['banh_mi', 10]), ship: itemStock() },
+        population: 200,
+        level: 1,
+        populationChangesCount: 0,
       },
       itemEntries: [
         { tick: 10, item: 'bot_mi', from: 'player', to: 'void', qty: 1, reason: 'transformation' },

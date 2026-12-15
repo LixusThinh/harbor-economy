@@ -12,8 +12,10 @@ import type {
   InvariantViolation,
   ItemId,
   ItemLedgerEntry,
+  PopulationChangeRecord,
 } from './state';
 import { BALANCE, getCityLevel, getBuilding } from './balance';
+import { getLevelForPop } from './population';
 
 export interface InvariantCheckInput {
   seed: number;
@@ -23,6 +25,7 @@ export interface InvariantCheckInput {
   itemEntries: ItemLedgerEntry[];
   goldEntries: GoldLedgerEntry[];
   cityLevel: number;
+  populationChanges: PopulationChangeRecord[];
   shipCapacity: number;
   buildings: { id: BuildingId; workerCount: number }[];
   playerWorkerCount: number;
@@ -31,7 +34,12 @@ export interface InvariantCheckInput {
 /** Snapshot the conserved balances of a state (gold + items per account). */
 export function snapshotBalances(s: {
   player: { gold: number; inventory: Record<ItemId, number>; ship: { cargo: Record<ItemId, number> } };
-  city: { gold: number };
+  city: {
+    gold: number;
+    population: number;
+    level: number;
+    populationChanges: PopulationChangeRecord[];
+  };
 }): CheckpointSnapshot {
   return {
     gold: { player: s.player.gold, oris_treasury: s.city.gold },
@@ -39,6 +47,9 @@ export function snapshotBalances(s: {
       player: { ...s.player.inventory } as Record<ItemId, number>,
       ship: { ...s.player.ship.cargo } as Record<ItemId, number>,
     },
+    population: s.city.population,
+    level: s.city.level,
+    populationChangesCount: s.city.populationChanges.length,
   };
 }
 
@@ -63,6 +74,7 @@ export function checkInvariants(input: InvariantCheckInput): InvariantViolation[
   checkDuplicateTransactions(input, report);
   checkCapacity(input, report);
   checkWorkerAssignment(input, report);
+  checkPopulationInvariant(input, report);
 
   return violations;
 }
@@ -221,7 +233,7 @@ function checkDuplicateTransactions(input: InvariantCheckInput, report: Reporter
 }
 
 function checkCapacity(input: InvariantCheckInput, report: Reporter): void {
-  const capPerGood = getCityLevel(input.cityLevel).cap_per_good;
+  const capPerGood = getCityLevel(input.start.level).cap_per_good;
   for (const [item, qty] of Object.entries(input.end.items.player) as [ItemId, number][]) {
     if (qty > capPerGood) {
       report(
@@ -236,6 +248,104 @@ function checkCapacity(input: InvariantCheckInput, report: Reporter): void {
   const shipTotal = Object.values(input.end.items.ship).reduce((a, b) => a + b, 0);
   if (shipTotal > input.shipCapacity) {
     report('capacity_exceeded', 'ship', `ship cargo ${shipTotal} > capacity ${input.shipCapacity}`);
+  }
+}
+
+export function checkPopulationInvariant(
+  input: InvariantCheckInput,
+  report: Reporter
+): void {
+  const popConfig = BALANCE.population;
+  if (!Number.isSafeInteger(input.end.population) || input.end.population < 0) {
+    report('population_invalid', 'city', `population ${input.end.population} is negative or not a safe integer`);
+  }
+  if (getLevelForPop(input.end.population) !== input.end.level) {
+    report(
+      'population_level_mismatch',
+      'city',
+      `level ${input.end.level} does not match population ${input.end.population}`
+    );
+  }
+
+  const records = input.populationChanges.slice(input.start.populationChangesCount);
+  if (input.end.population !== input.start.population && records.length === 0) {
+    report('population_missing_cause', 'city', 'population changed without a cause record');
+  }
+  if (input.end.population === input.start.population && records.length > 0) {
+    report('population_spurious_record', 'city', 'cause record exists without a population change');
+  }
+
+  if (records.length > 0) {
+    if (records[0].prevPop !== input.start.population ||
+        records[records.length - 1].newPop !== input.end.population) {
+      report('population_chain_break', 'city', 'population cause records do not match checkpoint endpoints');
+    }
+    for (let i = 0; i < records.length; i++) {
+      const record = records[i];
+      if (i > 0 && record.prevPop !== records[i - 1].newPop) {
+        report('population_chain_break', 'city', `record ${i} does not continue the preceding population`);
+      }
+      if (record.prevPop === record.newPop) {
+        report('population_chain_break', 'city', `record ${i} has no population delta`);
+      }
+      const expectedLevel = getLevelForPop(record.prevPop);
+      const expectedNewLevel = getLevelForPop(record.newPop);
+      if (record.prevLevel !== expectedLevel || record.newLevel !== expectedNewLevel) {
+        report(
+          'population_level_mismatch',
+          'city:record',
+          `record levels ${record.prevLevel}->${record.newLevel} do not match populations ${record.prevPop}->${record.newPop}`
+        );
+      }
+      if (!Number.isSafeInteger(record.tick) || record.tick < 1 || record.tick > input.tick) {
+        report('population_wrong_tick', 'city', `record tick ${record.tick} is outside 1..${input.tick}`);
+      }
+      if (record.cause === 'growth') {
+        const expected = Math.floor(record.prevPop * popConfig.growth_factor_per_day);
+        const declineExpected = Math.max(
+          Math.floor(record.prevPop * (1 - popConfig.decline_pct_per_day)),
+          popConfig.min_pop
+        );
+        if (record.newPop === declineExpected && record.newPop !== expected) {
+          report('population_wrong_cause', 'city', 'record is labeled growth but matches the decline rule');
+        }
+        if (record.newPop !== expected) {
+          report('population_wrong_amount', 'city', `growth result ${record.newPop} != ${expected}`);
+        }
+        if (record.satisfiedStreak < popConfig.consecutive_ticks_for_change) {
+          report('population_premature', 'city', `growth streak ${record.satisfiedStreak} is too short`);
+        }
+        if (record.satisfiedStreak !== popConfig.consecutive_ticks_for_change) {
+          report('population_wrong_streak', 'city', `growth streak ${record.satisfiedStreak} is not the configured trigger streak`);
+        }
+        if (record.shortageStreak !== 0) {
+          report('population_wrong_streak', 'city', 'growth record has a nonzero shortage streak');
+        }
+      } else if (record.cause === 'decline') {
+        const expected = Math.max(
+          Math.floor(record.prevPop * (1 - popConfig.decline_pct_per_day)),
+          popConfig.min_pop
+        );
+        const growthExpected = Math.floor(record.prevPop * popConfig.growth_factor_per_day);
+        if (record.newPop === growthExpected && record.newPop !== expected) {
+          report('population_wrong_cause', 'city', 'record is labeled decline but matches the growth rule');
+        }
+        if (record.newPop !== expected) {
+          report('population_wrong_amount', 'city', `decline result ${record.newPop} != ${expected}`);
+        }
+        if (record.shortageStreak < popConfig.consecutive_ticks_for_change) {
+          report('population_premature', 'city', `shortage streak ${record.shortageStreak} is too short`);
+        }
+        if (record.shortageStreak !== popConfig.consecutive_ticks_for_change) {
+          report('population_wrong_streak', 'city', `shortage streak ${record.shortageStreak} is not the configured trigger streak`);
+        }
+        if (record.satisfiedStreak !== 0) {
+          report('population_wrong_streak', 'city', 'decline record has a nonzero satisfied streak');
+        }
+      } else {
+        report('population_wrong_cause', 'city', `unknown cause ${record.cause}`);
+      }
+    }
   }
 }
 
