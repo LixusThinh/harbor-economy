@@ -98,4 +98,38 @@ describe('worker wage', () => {
     expect(total).toBe(s.player.workerCount);
     expect(s.invariantViolations).toEqual([]);
   });
+
+  it('stops production after unpaid wages and resumes when the worker is funded again', () => {
+    const state = newExtendedState(1);
+    state.player.buildings = [
+      { id: 'nong_tra_lua', tileX: 0, tileY: 0, progress: 0, workerCount: 0 },
+    ];
+    state.player.workerCount = 1;
+    state.player.gold = 0;
+    state.city.population = 0;
+    state.invariantCheckpoint = snapshotBalances(state);
+
+    const unpaid = step(state, []).state;
+    expect(unpaid.player.workerCount).toBe(0);
+    expect(unpaid.player.gold).toBe(0);
+    expect(unpaid.player.gold).toBeGreaterThanOrEqual(0);
+    const progressAfterLayoff = unpaid.player.buildings[0].progress;
+    expect(unpaid.invariantViolations).toEqual([]);
+
+    const stopped = step(unpaid, []).state;
+    expect(stopped.player.inventory['lua_mi'] || 0).toBe(0);
+    expect(stopped.player.buildings[0].progress).toBe(progressAfterLayoff);
+    expect(stopped.player.gold).toBe(0);
+    expect(stopped.invariantViolations).toEqual([]);
+
+    stopped.player.gold = WAGE;
+    stopped.player.workerCount = 1;
+    stopped.invariantCheckpoint = snapshotBalances(stopped);
+    const resumed = step(stopped, []).state;
+
+    expect(resumed.player.buildings[0].progress).toBeGreaterThan(progressAfterLayoff);
+    expect(resumed.player.gold).toBe(0);
+    expect(resumed.player.gold).toBeGreaterThanOrEqual(0);
+    expect(resumed.invariantViolations).toEqual([]);
+  });
 });

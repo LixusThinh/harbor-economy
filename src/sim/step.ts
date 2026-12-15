@@ -99,7 +99,13 @@ function applyCommands(ctx: StepContext): void {
   for (const entry of ctx.state.commandQueue) {
     if (entry.tick <= ctx.state.tick - 1) {
       for (const action of entry.actions) {
-        applyAction(ctx, action);
+        const id = action.id ?? ctx.state.nextCommandId++;
+        if (ctx.state.appliedCommandIds[id]) {
+          ctx.events.push(`Bo qua lenh trung id ${id} o tick ${ctx.state.tick}`);
+          continue;
+        }
+        ctx.state.appliedCommandIds[id] = 1;
+        applyAction(ctx, action, id);
       }
     } else {
       pending.push(entry);
@@ -108,7 +114,13 @@ function applyCommands(ctx: StepContext): void {
   ctx.state.commandQueue = pending;
 
   for (const action of ctx.actions) {
-    applyAction(ctx, action);
+    const id = action.id ?? ctx.state.nextCommandId++;
+    if (ctx.state.appliedCommandIds[id]) {
+      ctx.events.push(`Bo qua lenh trung id ${id} o tick ${ctx.state.tick}`);
+      continue;
+    }
+    ctx.state.appliedCommandIds[id] = 1;
+    applyAction(ctx, action, id);
   }
 }
 
@@ -441,7 +453,7 @@ function distributeWorkers(s: ReadonlyState): void {
   }
 }
 
-function applyAction(ctx: StepContext, action: Action): void {
+function applyAction(ctx: StepContext, action: Action, commandId: number): void {
   const s = ctx.state;
   const ledger = ctx.ledger;
   const events = ctx.events;
@@ -450,7 +462,7 @@ function applyAction(ctx: StepContext, action: Action): void {
     case 'BUILD': {
       const def = getBuilding(action.buildingId!);
       if (s.player.gold >= def.build_cost) {
-        ledger.sink(s.tick, 'player', def.build_cost, 'build_cost');
+        ledger.sink(s.tick, 'player', def.build_cost, 'build_cost', commandId);
         s.player.buildings.push({
           id: def.id,
           tileX: action.tileX ?? 0,

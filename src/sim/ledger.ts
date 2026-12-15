@@ -153,17 +153,24 @@ export class Ledger {
     to: GoldAccountId,
     amountMg: number,
     reason: string,
-    item?: ItemId
+    item?: ItemId,
+    commandId?: number
   ): void {
     this.assertGoldAmount(amountMg);
     const acc = this.goldOf(to);
     if (acc) acc.set(acc.get() + amountMg);
     this.bumpFaucetTotal(to, amountMg);
-    this.pushGold(tick, 'world', to, amountMg, reason, 'faucet', item);
+    this.pushGold(tick, 'world', to, amountMg, reason, 'faucet', item, commandId);
   }
 
   /** Destroy gold from `from` (from -> void, kind sink). Never goes negative. */
-  sink(tick: number, from: GoldAccountId, amountMg: number, reason: string): void {
+  sink(
+    tick: number,
+    from: GoldAccountId,
+    amountMg: number,
+    reason: string,
+    commandId?: number
+  ): void {
     this.assertGoldAmount(amountMg);
     const acc = this.goldOf(from);
     if (!acc) {
@@ -177,7 +184,7 @@ export class Ledger {
     }
     acc.set(have - amountMg);
     this.bumpSinkTotal(from, amountMg);
-    this.pushGold(tick, from, 'void', amountMg, reason, 'sink');
+    this.pushGold(tick, from, 'void', amountMg, reason, 'sink', undefined, commandId);
   }
 
   /** Move gold between two real accounts (kind internal_transfer). */
@@ -186,7 +193,8 @@ export class Ledger {
     from: GoldAccountId,
     to: GoldAccountId,
     amountMg: number,
-    reason: string
+    reason: string,
+    commandId?: number
   ): void {
     this.assertGoldAmount(amountMg);
     const fromAcc = this.goldOf(from);
@@ -204,7 +212,7 @@ export class Ledger {
     }
     fromAcc.set(have - amountMg);
     toAcc.set(toAcc.get() + amountMg);
-    this.pushGold(tick, from, to, amountMg, reason, 'internal_transfer');
+    this.pushGold(tick, from, to, amountMg, reason, 'internal_transfer', undefined, commandId);
   }
 
   /**
@@ -314,7 +322,8 @@ export class Ledger {
     amount: number,
     reason: string,
     kind: GoldKind,
-    item?: ItemId
+    item?: ItemId,
+    commandId?: number
   ): void {
     this.state.ledger.gold.push({
       tick,
@@ -325,6 +334,7 @@ export class Ledger {
       kind,
       txId: this.nextTxId(),
       item,
+      commandId,
     });
   }
 

@@ -185,6 +185,7 @@ function checkGoldConservation(input: InvariantCheckInput, report: Reporter): vo
 
 function checkDuplicateTransactions(input: InvariantCheckInput, report: Reporter): void {
   const seenTxIds = new Set<number>();
+  const seenCommandIds = new Set<number>();
   const seenFlows = new Set<string>();
   for (const e of input.goldEntries) {
     if (seenTxIds.has(e.txId)) {
@@ -192,8 +193,20 @@ function checkDuplicateTransactions(input: InvariantCheckInput, report: Reporter
     }
     seenTxIds.add(e.txId);
 
-    // Double-booked revenue/expense: same (tick, reason, item) faucet or sink.
-    if (e.kind === 'faucet' || e.kind === 'sink') {
+    if (e.commandId !== undefined) {
+      if (seenCommandIds.has(e.commandId)) {
+        report(
+          'duplicate_transaction',
+          `command:${e.commandId}`,
+          `commandId ${e.commandId} reused`
+        );
+      }
+      seenCommandIds.add(e.commandId);
+    }
+
+    // Internal double-booked revenue/expense: same (tick, reason, item) faucet
+    // or sink without a command identity.
+    if ((e.kind === 'faucet' || e.kind === 'sink') && e.commandId === undefined) {
       const flowKey = `${e.tick}:${e.reason}:${e.item ?? ''}`;
       if (seenFlows.has(flowKey)) {
         report(

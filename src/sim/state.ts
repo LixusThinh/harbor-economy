@@ -95,6 +95,7 @@ export interface GoldLedgerEntry {
   kind: GoldKind;
   txId: number; // monotonic, never reused
   item?: ItemId; // set for item-scoped flows (e.g. consumer_payment)
+  commandId?: number;
 }
 
 export interface LedgerState {
@@ -137,12 +138,15 @@ export interface SimState {
   // Conserved, hashed.
   itemDemandRemainder: Record<ItemId, number>;
   ledger: LedgerState;
+  nextCommandId: number;
+  appliedCommandIds: Record<number, 1>;
   invariantPeriod: number;
   invariantCheckpoint: CheckpointSnapshot;
   invariantViolations: InvariantViolation[];
 }
 
 export interface Action {
+  id?: number;
   type:
     | 'BUILD'
     | 'HIRE_WORKER'
@@ -230,6 +234,8 @@ export function newExtendedState(seed: number): ExtendedState {
     moneyRemainder: {},
     itemDemandRemainder: {} as Record<ItemId, number>,
     ledger: { items: [], gold: [], nextTxId: 0 },
+    nextCommandId: 0,
+    appliedCommandIds: {},
     invariantPeriod: 1,
     invariantCheckpoint: {
       gold: {
@@ -314,6 +320,8 @@ export interface ReadonlyState {
   contracts: Contract[];
   loan: { principal: number; interestPerDay: number; lastInterestTick: number };
   commandQueue: QueuedCommands[];
+  nextCommandId: number;
+  appliedCommandIds: Record<number, 1>;
   readonly moneyRemainder: Record<string, number>;
   readonly itemDemandRemainder: Record<ItemId, number>;
   // Ledger entry lists / checkpoint / violations are bookkeeping mutated by the
