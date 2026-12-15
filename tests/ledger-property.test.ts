@@ -20,6 +20,8 @@ function conserved(state: ReturnType<typeof newExtendedState>): boolean {
     goldEntries: state.ledger.gold,
     cityLevel: state.city.level,
     shipCapacity: state.player.ship.capacity,
+    buildings: state.player.buildings.map((b) => ({ id: b.id, workerCount: b.workerCount })),
+    playerWorkerCount: state.player.workerCount,
   }).length === 0;
 }
 
@@ -38,17 +40,22 @@ describe('ledger property tests', () => {
         (ops) => {
           const state = newExtendedState(1);
           const ledger = new Ledger(state);
+          let i = 0;
           for (const [op, account, amount] of ops) {
+            // Unique reason per operation: a real sim emits one faucet/sink per
+            // (tick, reason, item) flow, so reuse of the same reason would be a
+            // duplicate transaction.
+            const reason = `test${i++}`;
             if (op === 'faucet') {
-              ledger.faucet(1, account, amount, 'test');
+              ledger.faucet(1, account, amount, reason);
             } else if (op === 'sink') {
               const have = account === 'player' ? state.player.gold : state.city.gold;
-              if (have >= amount) ledger.sink(1, account, amount, 'test');
+              if (have >= amount) ledger.sink(1, account, amount, reason);
             } else {
               const other: GoldAccountId =
                 account === 'player' ? 'oris_treasury' : 'player';
               const have = account === 'player' ? state.player.gold : state.city.gold;
-              if (have >= amount) ledger.internalTransfer(1, account, other, amount, 'test');
+              if (have >= amount) ledger.internalTransfer(1, account, other, amount, reason);
             }
             if (state.player.gold < 0 || state.city.gold < 0) return false;
           }

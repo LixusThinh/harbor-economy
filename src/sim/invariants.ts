@@ -5,6 +5,7 @@
 // All balances are integer (items) or integer milli-gold; comparisons are exact.
 
 import type {
+  BuildingId,
   CheckpointSnapshot,
   GoldAccountId,
   GoldLedgerEntry,
@@ -12,7 +13,7 @@ import type {
   ItemId,
   ItemLedgerEntry,
 } from './state';
-import { BALANCE, getCityLevel } from './balance';
+import { BALANCE, getCityLevel, getBuilding } from './balance';
 
 export interface InvariantCheckInput {
   seed: number;
@@ -23,6 +24,8 @@ export interface InvariantCheckInput {
   goldEntries: GoldLedgerEntry[];
   cityLevel: number;
   shipCapacity: number;
+  buildings: { id: BuildingId; workerCount: number }[];
+  playerWorkerCount: number;
 }
 
 /** Snapshot the conserved balances of a state (gold + items per account). */
@@ -59,6 +62,7 @@ export function checkInvariants(input: InvariantCheckInput): InvariantViolation[
   checkGoldConservation(input, report);
   checkDuplicateTransactions(input, report);
   checkCapacity(input, report);
+  checkWorkerAssignment(input, report);
 
   return violations;
 }
@@ -180,12 +184,26 @@ function checkGoldConservation(input: InvariantCheckInput, report: Reporter): vo
 }
 
 function checkDuplicateTransactions(input: InvariantCheckInput, report: Reporter): void {
-  const seen = new Set<number>();
+  const seenTxIds = new Set<number>();
+  const seenFlows = new Set<string>();
   for (const e of input.goldEntries) {
-    if (seen.has(e.txId)) {
+    if (seenTxIds.has(e.txId)) {
       report('duplicate_transaction', e.reason, `txId ${e.txId} reused`);
     }
-    seen.add(e.txId);
+    seenTxIds.add(e.txId);
+
+    // Double-booked revenue/expense: same (tick, reason, item) faucet or sink.
+    if (e.kind === 'faucet' || e.kind === 'sink') {
+      const flowKey = `${e.tick}:${e.reason}:${e.item ?? ''}`;
+      if (seenFlows.has(flowKey)) {
+        report(
+          'duplicate_transaction',
+          `${e.reason}${e.item ? ':' + e.item : ''}`,
+          `duplicate flow ${flowKey}`
+        );
+      }
+      seenFlows.add(flowKey);
+    }
   }
 }
 
@@ -205,5 +223,26 @@ function checkCapacity(input: InvariantCheckInput, report: Reporter): void {
   const shipTotal = Object.values(input.end.items.ship).reduce((a, b) => a + b, 0);
   if (shipTotal > input.shipCapacity) {
     report('capacity_exceeded', 'ship', `ship cargo ${shipTotal} > capacity ${input.shipCapacity}`);
+  }
+}
+
+function checkWorkerAssignment(input: InvariantCheckInput, report: Reporter): void {
+  const total = input.buildings.reduce((a, b) => a + b.workerCount, 0);
+  if (total > input.playerWorkerCount) {
+    report(
+      'worker_assignment',
+      'player',
+      `buildings have ${total} workers > player workerCount ${input.playerWorkerCount}`
+    );
+  }
+  for (const b of input.buildings) {
+    const def = getBuilding(b.id);
+    if (b.workerCount > def.worker_slots) {
+      report(
+        'worker_assignment',
+        b.id,
+        `building ${b.id} has ${b.workerCount} workers > slots ${def.worker_slots}`
+      );
+    }
   }
 }

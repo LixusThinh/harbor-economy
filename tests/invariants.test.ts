@@ -2,7 +2,9 @@
 // Pure invariant checker: each named invariant catches its intentional break,
 // reporting seed/tick/entity. All comparisons are exact integer.
 import { describe, it, expect } from 'vitest';
-import { checkInvariants, type InvariantCheckInput } from '@/sim/invariants.js';
+import { checkInvariants, snapshotBalances, type InvariantCheckInput } from '@/sim/invariants.js';
+import { newExtendedState } from '@/sim/state.js';
+import { step, DEFAULT_STEPS } from '@/sim/step.js';
 import type { ItemId } from '@/sim/state.js';
 
 function itemStock(...pairs: [ItemId, number][]): Record<ItemId, number> {
@@ -27,6 +29,8 @@ function baseInput(overrides: Partial<InvariantCheckInput> = {}): InvariantCheck
     goldEntries: [],
     cityLevel: 1,
     shipCapacity: 50,
+    buildings: [],
+    playerWorkerCount: 0,
     ...overrides,
   };
 }
@@ -139,5 +143,88 @@ describe('invariant checker', () => {
     expect(invariants(input)).toContain('transform_balance');
     // The item counts themselves are conserved; only the recipe ratio is wrong.
     expect(invariants(input)).not.toContain('item_conservation');
+  });
+
+  it('catches double-booked consumer payment (distinct txIds, same flow)', () => {
+    const input = baseInput({
+      goldEntries: [
+        { tick: 10, from: 'world', to: 'player', amount: 100, reason: 'consumer_payment', kind: 'faucet', txId: 1, item: 'banh_mi' },
+        { tick: 10, from: 'world', to: 'player', amount: 100, reason: 'consumer_payment', kind: 'faucet', txId: 2, item: 'banh_mi' },
+      ],
+      end: {
+        gold: { player: 1200, oris_treasury: 5000 },
+        items: { player: itemStock(['banh_mi', 10]), ship: itemStock() },
+      },
+    });
+    const violations = checkInvariants(input);
+    expect(invariants(input)).toContain('duplicate_transaction');
+    const v = violations.find(
+      (x) => x.invariant === 'duplicate_transaction' && x.entity.includes('consumer_payment')
+    )!;
+    expect(v.entity).toBe('consumer_payment:banh_mi');
+  });
+
+  it('catches worker assignment over building slots (entity = building id)', () => {
+    const input = baseInput({
+      buildings: [{ id: 'nong_tra_lua', workerCount: 5 }], // worker_slots = 2
+      playerWorkerCount: 5,
+    });
+    expect(invariants(input)).toContain('worker_assignment');
+    const v = checkInvariants(input).find(
+      (x) => x.invariant === 'worker_assignment' && x.entity === 'nong_tra_lua'
+    )!;
+    expect(v).toBeDefined();
+  });
+
+  it('catches total building workers exceeding player workerCount', () => {
+    const input = baseInput({
+      buildings: [
+        { id: 'nong_tra_lua', workerCount: 2 },
+        { id: 'coi_xay', workerCount: 2 },
+      ],
+      playerWorkerCount: 3, // Σ = 4 > 3
+    });
+    expect(invariants(input)).toContain('worker_assignment');
+    const v = checkInvariants(input).find(
+      (x) => x.invariant === 'worker_assignment' && x.entity === 'player'
+    )!;
+    expect(v).toBeDefined();
+  });
+
+  it('runs through step() and catches negative inventory injected test-side', () => {
+    const state = newExtendedState(7);
+    state.player.inventory['banh_mi'] = -5;
+    state.invariantCheckpoint = snapshotBalances(state);
+    const result = step(state, []);
+    expect(result.state.invariantViolations).not.toEqual([]);
+    const v = result.state.invariantViolations.find(
+      (x) => x.invariant === 'negative_inventory'
+    )!;
+    expect(v).toMatchObject({ seed: 7, tick: 1, entity: 'player:banh_mi' });
+  });
+
+  it('runs through step() and catches gold added without a faucet', () => {
+    const state = newExtendedState(8);
+    state.invariantCheckpoint = snapshotBalances(state);
+    state.player.gold += 1; // no ledger entry
+    const result = step(state, []);
+    expect(
+      result.state.invariantViolations.some((v) => v.invariant === 'gold_conservation')
+    ).toBe(true);
+  });
+
+  it('catches a double-booked faucet when step 4 runs twice in one tick', () => {
+    const state = newExtendedState(9);
+    state.city.population = 200;
+    state.player.inventory['banh_mi'] = 100;
+    state.invariantCheckpoint = snapshotBalances(state);
+    const result = step(state, [], [
+      DEFAULT_STEPS[3], // runConsumptionAndFaucet
+      DEFAULT_STEPS[3], // run again -> double book
+      DEFAULT_STEPS[7], // runMetricsAndInvariants
+    ]);
+    expect(
+      result.state.invariantViolations.some((v) => v.invariant === 'duplicate_transaction')
+    ).toBe(true);
   });
 });

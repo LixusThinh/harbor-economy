@@ -5,7 +5,7 @@ import { describe, it, expect } from 'vitest';
 import { GOLD_SCALE, toGold, toMg } from '@/sim/money.js';
 import { newExtendedState } from '@/sim/state.js';
 import { Ledger } from '@/sim/ledger.js';
-import { computeFaucetTenthsMg } from '@/sim/step.js';
+import { computeFaucetTenthsMg, faucetTenthsMg } from '@/sim/step.js';
 import { BALANCE } from '@/sim/balance.js';
 
 describe('money (integer milli-gold)', () => {
@@ -39,6 +39,23 @@ describe('money (integer milli-gold)', () => {
     const ledger = new Ledger(state);
     const paid = ledger.faucetStream(1, 'player', 'ca', rawTenths, 'consumer_payment');
     expect(paid).toBe(3992);
+  });
+
+  it('faucetTenthsMg returns exact tenths for valid inputs', () => {
+    expect(faucetTenthsMg(10000, 0.8, 499, 1.0)).toBe(39920);
+    expect(faucetTenthsMg(20000, 1.0, 200, 1.0)).toBe(40000); // banh_mi pop 200
+  });
+
+  it('faucetTenthsMg throws on a pBaseMg that is not a whole number of gold', () => {
+    expect(() => faucetTenthsMg(1234, 0.8, 499, 1.0)).toThrow(/whole number of gold/);
+  });
+
+  it('faucetTenthsMg throws on a demandBaseline with more than 1 decimal', () => {
+    expect(() => faucetTenthsMg(10000, 0.123, 499, 1.0)).toThrow(/more than 1 decimal/);
+  });
+
+  it('faucetTenthsMg throws when the product would be fractional', () => {
+    expect(() => faucetTenthsMg(1000, 0.1, 1, 1.5)).toThrow(/not an integer/);
   });
 
   it('1000-tick fractional stream: sum(recorded) + remainder == theoretical total', () => {

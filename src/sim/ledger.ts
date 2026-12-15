@@ -148,12 +148,18 @@ export class Ledger {
   // ================= gold operations =================
 
   /** Create gold out of thin air into `to` (world -> to, kind faucet). */
-  faucet(tick: number, to: GoldAccountId, amountMg: number, reason: string): void {
+  faucet(
+    tick: number,
+    to: GoldAccountId,
+    amountMg: number,
+    reason: string,
+    item?: ItemId
+  ): void {
     this.assertGoldAmount(amountMg);
     const acc = this.goldOf(to);
     if (acc) acc.set(acc.get() + amountMg);
     this.bumpFaucetTotal(to, amountMg);
-    this.pushGold(tick, 'world', to, amountMg, reason, 'faucet');
+    this.pushGold(tick, 'world', to, amountMg, reason, 'faucet', item);
   }
 
   /** Destroy gold from `from` (from -> void, kind sink). Never goes negative. */
@@ -221,7 +227,7 @@ export class Ledger {
     const pay = Math.floor(acc / 10);
     acc -= pay * 10;
     this.state.moneyRemainder[key] = acc;
-    if (pay > 0) this.faucet(tick, to, pay, reason);
+    if (pay > 0) this.faucet(tick, to, pay, reason, item);
     return pay;
   }
 
@@ -307,7 +313,8 @@ export class Ledger {
     to: GoldAccountId,
     amount: number,
     reason: string,
-    kind: GoldKind
+    kind: GoldKind,
+    item?: ItemId
   ): void {
     this.state.ledger.gold.push({
       tick,
@@ -317,6 +324,7 @@ export class Ledger {
       reason,
       kind,
       txId: this.nextTxId(),
+      item,
     });
   }
 

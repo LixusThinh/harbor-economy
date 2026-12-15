@@ -18,7 +18,7 @@
 
 import type { ExtendedState, Action, ReadonlyState, ItemId } from './state';
 import type { BuildingDef } from './balance';
-import { BALANCE, getItem, getBuilding } from './balance';
+import { BALANCE, getItem, getBuilding, getCityLevel } from './balance';
 import { GOLD_SCALE } from './money';
 import { priceTarget, smoothPrice } from './market';
 import { tickPopulation } from './population';
@@ -130,12 +130,17 @@ function runProduction(ctx: StepContext): void {
     // R1: progress only accrues when every input is available AND workers > 0.
     if (def.inputs.length > 0 && !hasAllInputs(s, def)) continue;
 
+    // R11: a full silo must not keep priming the building.
+    if (outputWouldExceedCap(s, def)) continue;
+
     const progressPerTick = workers / (def.cycle_ticks * def.worker_slots);
     building.progress += progressPerTick;
 
     while (building.progress >= 1) {
       // Re-check inputs before each completed cycle (a cycle may exhaust them).
       if (def.inputs.length > 0 && !hasAllInputs(s, def)) break;
+      // R11: never complete a cycle that would push output over cap.
+      if (outputWouldExceedCap(s, def)) break;
 
       if (def.inputs.length > 0) {
         for (const inp of def.inputs) {
@@ -230,6 +235,9 @@ function payWages(ctx: StepContext): void {
   }
   const layoffs = n - affordableWorkers;
   s.player.workerCount = affordableWorkers;
+  // Re-balance the building assignment so step 8 sees workerCount == Σ building
+  // workers even on the same tick the layoff happens (worker_assignment invariant).
+  distributeWorkers(s);
   for (let i = 0; i < layoffs; i++) {
     ctx.events.push(`Sa thai worker o tick ${s.tick} (khong du luong)`);
   }
@@ -334,6 +342,8 @@ function runMetricsAndInvariants(ctx: StepContext): void {
     goldEntries: s.ledger.gold,
     cityLevel: s.city.level,
     shipCapacity: s.player.ship.capacity,
+    buildings: s.player.buildings.map((b) => ({ id: b.id, workerCount: b.workerCount })),
+    playerWorkerCount: s.player.workerCount,
   });
   if (violations.length > 0) {
     for (const v of violations) s.invariantViolations.push(v);
@@ -352,13 +362,37 @@ function getConsumableDemands(pop: number): Record<ItemId, number> {
   return demands;
 }
 
+/**
+ * Pure helper: integer tenths-of-mg faucet stream for one item. Throws (rather
+ * than silently rounding) on any input that would produce a fractional mg amount.
+ */
+export function faucetTenthsMg(
+  pBaseMg: number,
+  demandBaseline: number,
+  pop: number,
+  k: number
+): number {
+  if (!Number.isInteger(pBaseMg) || pBaseMg % GOLD_SCALE !== 0) {
+    throw new Error(`faucetTenthsMg: pBaseMg ${pBaseMg} is not a whole number of gold`);
+  }
+  const demandTenths = demandBaseline * 10;
+  if (!Number.isInteger(demandTenths)) {
+    throw new Error(
+      `faucetTenthsMg: demandBaseline ${demandBaseline} has more than 1 decimal`
+    );
+  }
+  const raw = pop * demandTenths * (pBaseMg / GOLD_SCALE) * k;
+  if (!Number.isInteger(raw)) {
+    throw new Error(`faucetTenthsMg: raw stream ${raw} is not an integer tenths-of-mg`);
+  }
+  return raw;
+}
+
 /** Integer tenths-of-mg faucet stream for consumer payment of `itemId` at `pop`. */
 export function computeFaucetTenthsMg(itemId: ItemId, pop: number): number {
   const item = getItem(itemId);
-  const demandTenths = Math.round(item.demand_baseline * 10);
-  const pBaseGold = Math.round(item.p_base / GOLD_SCALE);
   const k = BALANCE.cash_flow.faucet.consumer_payment.k;
-  return Math.round(pop * demandTenths * pBaseGold * k);
+  return faucetTenthsMg(item.p_base, item.demand_baseline, pop, k);
 }
 
 function hasAllInputs(s: ReadonlyState, def: BuildingDef): boolean {
@@ -368,8 +402,18 @@ function hasAllInputs(s: ReadonlyState, def: BuildingDef): boolean {
   return true;
 }
 
+/** R11: true if producing one cycle of `def.output` would exceed cap_per_good. */
+function outputWouldExceedCap(s: ReadonlyState, def: BuildingDef): boolean {
+  const cap = getCityLevel(s.city.level).cap_per_good;
+  const current = s.player.inventory[def.output] || 0;
+  return current + def.output_qty > cap;
+}
+
 function distributeWorkers(s: ReadonlyState): void {
   const buildings = s.player.buildings;
+  // Reset every building to zero first so a fire / layoff cannot leave stale
+  // assignments producing with workers the player no longer has.
+  for (const b of buildings) b.workerCount = 0;
   if (buildings.length === 0) return;
 
   let remaining = s.player.workerCount;
@@ -424,9 +468,9 @@ function applyAction(ctx: StepContext, action: Action): void {
       if (s.player.gold >= required) {
         s.player.workerCount += 1;
       } else {
-        events.push(
-          `Tu choi thue worker o tick ${s.tick}: khong du vang (can ${required} mg)`
-        );
+        const msg = `Tu choi thue worker o tick ${s.tick}: khong du vang (can ${required} mg)`;
+        s.eventLog.push(msg);
+        events.push(msg);
       }
       break;
     }
@@ -445,12 +489,13 @@ function applyAction(ctx: StepContext, action: Action): void {
       break;
     }
     case 'UNLOAD_SHIP': {
+      const cap = getCityLevel(s.city.level).cap_per_good;
       for (const [item, qty] of Object.entries(s.player.ship.cargo) as [ItemId, number][]) {
         if (qty <= 0) continue;
-        try {
-          ledger.transferItem(s.tick, item, 'ship', 'player', qty);
-        } catch {
-          // Player cap exceeded: leave the remainder in the ship (deterministic).
+        const free = cap - (s.player.inventory[item] || 0);
+        const toMove = Math.min(qty, free);
+        if (toMove > 0) {
+          ledger.transferItem(s.tick, item, 'ship', 'player', toMove);
         }
       }
       break;

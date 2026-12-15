@@ -26,6 +26,8 @@ function conserved(state: ReturnType<typeof fresh>['state']): boolean {
     goldEntries: state.ledger.gold,
     cityLevel: state.city.level,
     shipCapacity: state.player.ship.capacity,
+    buildings: state.player.buildings.map((b) => ({ id: b.id, workerCount: b.workerCount })),
+    playerWorkerCount: state.player.workerCount,
   });
   return violations.length === 0;
 }

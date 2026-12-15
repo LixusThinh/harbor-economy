@@ -94,6 +94,7 @@ export interface GoldLedgerEntry {
   reason: string;
   kind: GoldKind;
   txId: number; // monotonic, never reused
+  item?: ItemId; // set for item-scoped flows (e.g. consumer_payment)
 }
 
 export interface LedgerState {

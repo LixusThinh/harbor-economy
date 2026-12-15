@@ -112,3 +112,11 @@ Entry format:
 - Affected test/assertion (if any): T2 rewrites gold from float to integer mg; existing assertions kept (relative/behavioral); no assertion weakened.
 - Interim ruling used in code: module `src/sim/money.ts` (GOLD_SCALE=1000, toMg/toGold); loadBalance chuyển đổi toàn bộ trường tiền sang mg; faucet D×P_base×k dùng remainder lẻ (đơn vị 1/10 mg) trong state; hàng tiêu dùng lẻ dùng remainder 1/10000 đơn vị để giữ kho nguyên.
 - Status: ACCEPTED (by owner)
+
+## 2026-12-12 R11 — Sản xuất bị chặn khi vượt cap_per_good
+- GDD section: §2.1 (giới hạn tồn kho `cap_per_good` theo cấp thành phố).
+- Problem: gap — GDD không quy định rõ hành vi khi sản xuất đẩy tồn kho vượt `cap_per_good`.
+- Evidence: owner ruling (review round, T2 fix #2). Verbatim: "Sản xuất bị chặn khi kết quả vượt cap_per_good: công trình dừng, không tiêu input, không tích progress."
+- Affected test/assertion (if any): `tests/production.test.ts` seeds `inventory['lua_mi']=10000` / `['bot_mi']=10000` vượt cap 5000 → sửa thành 1000 (seed không hợp lệ dưới cap), giữ nguyên ý nghĩa từng assertion.
+- Interim ruling used in code: `runProduction` gate cả progress accrual lẫn cycle completion bằng `outputWouldExceedCap(s, def)` dùng `getCityLevel(s.city.level).cap_per_good`; áp dụng cho cả reason 'production' và 'transformation' output.
+- Status: OPEN
