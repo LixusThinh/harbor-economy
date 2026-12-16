@@ -99,6 +99,12 @@ function checkPrices(
     const entry = prices[item.id];
     if (entry && !isValidPrice(entry.display)) {
       report('invalid_price', `home:${item.id}`, `${phase} display price ${String(entry.display)} must be finite and nonnegative`);
+    } else if (
+      entry &&
+      // 1 mg of slack absorbs floating-point drift from smoothing.
+      (entry.display < BALANCE.m_min * item.p_base - 1 || entry.display > BALANCE.m_max * item.p_base + 1)
+    ) {
+      report('price_out_of_bounds', `home:${item.id}`, `${phase} display price ${entry.display} is outside [m_min, m_max] x p_base`);
     }
   }
 }
