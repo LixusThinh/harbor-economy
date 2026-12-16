@@ -11,6 +11,7 @@ import { step } from '../sim/step';
 import { stateHash } from '../sim/hash';
 import { BALANCE } from '../sim/balance';
 import { toGold } from '../sim/money';
+import { isBankrupt, nextBrokeTicks } from '../sim/bankruptcy';
 import { BuilderBot, LazyBot, Policy, PolicyObservation } from '../sim/policy';
 import { CommandLogEntry, HashMilestone } from '../sim/replay';
 
@@ -254,6 +255,7 @@ export function runSweep(seeds: number, ticks: number, botKind: string): number 
     let state = buildInitialState(s);
     const bot = makeBot(botKind);
     let reachedCap4 = false;
+    let brokeTicks = 0;
 
     for (let t = 0; t < ticks; t++) {
       const action = bot.act(obsFromState(state));
@@ -269,7 +271,8 @@ export function runSweep(seeds: number, ticks: number, botKind: string): number 
       } as Action]);
       state = result.state;
 
-      if (state.player.gold < 0) {
+      brokeTicks = nextBrokeTicks(brokeTicks, state.player.gold);
+      if (isBankrupt(brokeTicks)) {
         bankruptCount++;
         break;
       }

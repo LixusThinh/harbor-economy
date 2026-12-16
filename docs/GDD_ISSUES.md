@@ -168,3 +168,11 @@ Entry format:
 - Affected test/assertion (if any): New buy/sell and split-order regression at zero reference stock.
 - Interim ruling used in code: Reuse the one-unit denominator floor in the §3.2 target-price formula. Compute the average over the resulting normalized interval for both sides, equivalently integrating and averaging in quantity units.
 - Status: OPEN
+
+## 2026-12-16 Bankruptcy condition cannot be met as written
+- GDD section: §8.2 `- **Phá sản:** vàng < 0 liên tục 300 tick (5 phút).`
+- Problem: Contradiction. Sinks never take gold below zero (wage ruling R9 lays workers off instead), so `gold < 0` never happens.
+- Evidence: `npm run sweep -- --seeds 100 --ticks 10800 --bot lazy` ended with median gold 0.000 and `Bankrupt: 0/100`.
+- Affected test/assertion (if any): none; new `tests/bankruptcy.test.ts`.
+- Interim ruling used in code: A tick is broke when gold is below one worker's wage per tick. `lose_conditions.bankrupt_ticks` consecutive broke ticks end the sweep run as bankrupt.
+- Status: OPEN
