@@ -52,10 +52,13 @@ function setRummageForHighValueSale(state: ExtendedState): void {
   };
 }
 
-function buyCost(trust: number, quantities: number[], queueFirst = false): number {
+function buyCost(
+  trust: number,
+  quantities: number[],
+  queueFirst = false
+): { mg: number; filledQty: number } {
   const state = atOris();
   state.player.ship.cargo = {};
-  state.player.ship.cargo.banh_mi = 0;
   state.player.gold = 10_000_000;
   state.npcs.find((npc) => npc.id === 'oris')!.trust = trust;
   getOris(state).inventory.banh_mi = 100;
@@ -68,7 +71,10 @@ function buyCost(trust: number, quantities: number[], queueFirst = false): numbe
   }));
   if (queueFirst) enqueue(state, state.tick, actions[0]);
   const result = captureStep(state, queueFirst ? actions.slice(1) : actions);
-  return result.state.player.portBuySpend - state.player.portBuySpend;
+  return {
+    mg: result.state.player.portBuySpend - state.player.portBuySpend,
+    filledQty: Object.values(result.state.player.ship.cargo).reduce((sum, qty) => sum + qty, 0),
+  };
 }
 
 describe('T5 Oris correctness regressions', () => {
@@ -138,10 +144,15 @@ describe('T5 Oris correctness regressions', () => {
       const queued10Then40 = buyCost(trust, [10, 40], true);
       const queued40Then10 = buyCost(trust, [40, 10], true);
 
-      expect(split10Then40).toBe(whole);
-      expect(split40Then10).toBe(whole);
-      expect(queued10Then40).toBe(whole);
-      expect(queued40Then10).toBe(whole);
+      expect(whole.filledQty).toBe(BALANCE.ship.capacity);
+      expect(split10Then40.filledQty).toBe(whole.filledQty);
+      expect(split40Then10.filledQty).toBe(whole.filledQty);
+      expect(queued10Then40.filledQty).toBe(whole.filledQty);
+      expect(queued40Then10.filledQty).toBe(whole.filledQty);
+      expect(split10Then40.mg).toBe(whole.mg);
+      expect(split40Then10.mg).toBe(whole.mg);
+      expect(queued10Then40.mg).toBe(whole.mg);
+      expect(queued40Then10.mg).toBe(whole.mg);
     }
   );
 
@@ -221,6 +232,7 @@ describe('T5 Oris correctness regressions', () => {
     expect(result.state.trustDayChange.oris).toBe(BALANCE.trust.gift);
     expect(result.items.filter((entry) => entry.from === 'player' && entry.to === 'oris'))
       .toEqual([expect.objectContaining({ item: 'go', qty: 3, reason: 'transfer' })]);
+    expect(result.gold).toEqual([]);
     expect(result.events.filter((event) => event.includes('(gift)'))).toEqual([
       expect.stringContaining(`cmd=305 tick=1 delta=${BALANCE.trust.gift} 0->${BALANCE.trust.gift}`),
     ]);
