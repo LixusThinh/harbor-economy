@@ -3,6 +3,9 @@
 import { describe, it, expect } from 'vitest';
 import { ExtendedState, newExtendedState, Action } from '@/sim/state.js';
 import { step } from '@/sim/step.js';
+import { runSimulation, replayWithHashes } from '@/sim/replay.js';
+import { snapshotBalances } from '@/sim/invariants.js';
+import { BALANCE } from '@/sim/balance.js';
 
 function runWithActions(seed: number, tickCount: number): string {
   let state = newExtendedState(seed);
@@ -60,5 +63,19 @@ describe('determinism', () => {
     const h1 = runWithActions(7, 5000);
     const h2 = runWithActions(7, 5000);
     expect(h1).toBe(h2);
+  });
+
+  it('replays identical full-state hashes through population and city-level transitions', () => {
+    const initial = newExtendedState(48);
+    initial.player.inventory.banh_mi = 100;
+    initial.city.popSatisfiedTicks = BALANCE.population.consecutive_ticks_for_change - 1;
+    initial.invariantCheckpoint = snapshotBalances(initial);
+    const first = runSimulation(initial, 4, () => [], { hashEvery: 1 });
+    expect(first.finalState.city.populationChanges).toHaveLength(1);
+    expect(first.finalState.city.level).toBe(2);
+
+    const replayed = replayWithHashes(initial, first.log, 1);
+    expect(replayed.hashes).toEqual(first.hashes);
+    expect(replayed.finalState.city.populationChanges).toEqual(first.finalState.city.populationChanges);
   });
 });

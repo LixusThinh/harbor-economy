@@ -14,3 +14,165 @@ Entry format:
 - Interim ruling used in code: ...
 - Status: OPEN | ACCEPTED | REJECTED (by owner or reviewer)
 ```
+
+## 2026-12-12 R1 — Điều kiện tăng tiến độ sản xuất
+- GDD section: §2.1: `nếu đủ input trong kho và đủ worker:`
+- Problem: contradiction — code cộng tiến độ trước khi xác nhận đủ input.
+- Evidence: owner ruling, T1, 2026-12-12 (phán quyết chủ dự án cho GDD v0.5, đã chốt); đối chiếu code hiện tại: `src/sim/step.ts:128-143` cộng tiến độ trước khi kiểm tra input.
+- Affected test/assertion (if any): none in T1 — code theo ruling thuộc T2/T3/T4
+- Interim ruling used in code: Sản xuất: progress CHỈ tăng khi đủ input và workers > 0; tiêu input khi hoàn thành chu kỳ; không "nạp sẵn" tiến độ lúc thiếu input.
+- Status: ACCEPTED (by owner)
+
+## 2026-12-12 R2 — Khôi phục luật tăng dân liên tiếp
+- GDD section: (không có luật) — gap; gần nhất §2.2: `Luật **"thỏa mãn" chỉ xét các hàng tiêu dùng đã MỞ KHOÁ ở cấp hiện tại** và có thể sản xuất/mua trong slice:`
+- Problem: gap — GDD không còn mô tả đầy đủ chuỗi tick tăng/giảm dân và quy tắc reset bộ đếm.
+- Evidence: owner ruling, T1, 2026-12-12 (phán quyết chủ dự án cho GDD v0.5, đã chốt); đối chiếu code hiện tại: `src/sim/population.ts:33-45` bỏ qua `cityLevel` và kiểm tra toàn bộ hàng tiêu dùng.
+- Affected test/assertion (if any): none in T1 — code theo ruling thuộc T2/T3/T4
+- Interim ruling used in code: Luật dân số (bị xoá khỏi GDD, khôi phục): mỗi tick xét các hàng tiêu dùng đã mở khoá ở cấp hiện tại; tồn kho nhà ≥ D cho TẤT CẢ → tick "thoả mãn", ngược lại "thiếu". 3600 tick thoả mãn LIÊN TIẾP → pop = floor(pop × growth_factor_per_day), reset bộ đếm. 3600 tick thiếu LIÊN TIẾP → pop = floor(pop × 0.9), reset. Đổi trạng thái giữa chuỗi thì reset bộ đếm trạng thái kia. Cấp lấy từ ngưỡng city_levels theo pop thực; D tính từ pop thực.
+- Status: ACCEPTED (by owner)
+
+## 2026-12-12 R3 — Tính số công trình thay vì dùng bảng gõ tay
+- GDD section: §2.2: `| 1 | 200 | 2× nong_tra_lua, 1× coi_xay, 1× lo_banh, 1× ben_ca | 1,400 | 4 | 576 | 14,400 |`
+- Problem: contradiction — số công trình trong bảng GDD/balance không khớp số tính theo nhu cầu và không được dùng làm input.
+- Evidence: owner ruling, T1, 2026-12-12 (phán quyết chủ dự án cho GDD v0.5, đã chốt).
+  | Pop | Lò | Cối | Nông | Bến cá | Tổng | Vàng | Worker |
+  |---:|---:|---:|---:|---:|---:|---:|---:|
+  | 200 | 3 | 2 | 3 | 0 | 8 | ~2,400 | 16 |
+  | 500 | 8 | 6 | 8 | 12 | 34 | ~10,200 | 68 |
+  | 1250 | 19 | 13 | 19 | 30 | 81 | ~24,300 | 162 |
+  | 3125 | 47 | 32 | 47 | 75 | 201 | ~60,300 | 402 |
+  Đối chiếu code hiện tại: `src/sim/policy.ts:103-110` đang dùng bảng hard-code, chưa hàm tính từ balance.json. Lệch ±1 do làm tròn thì OK.
+- Affected test/assertion (if any): none in T1 — code theo ruling thuộc T2/T3/T4
+- Interim ruling used in code: Bảng "công trình cần mỗi cấp" trong GDD/balance.json sai, KHÔNG dùng làm input, chỉ tính bằng hàm từ balance.json. Số kỳ vọng (bánh: lò = ceil(D/(2/30)), cối = ceil(lò×2/3), nông = lò; cá: ceil(D_cá×30)): pop200: 3 lò + 2 cối + 3 nông (8; ~2,400 vàng; 16 worker). pop500: 8+6+8 + 12 bến cá (34; ~10,200; 68). pop1250: 19+13+19 + 30 bến cá (81; ~24,300; 162). pop3125: 47+32+47 + 75 bến cá (201; ~60,300; 402). Lệch ±1 do làm tròn thì OK.
+- Status: ACCEPTED (by owner)
+
+## 2026-12-12 R4 — Tiêu thụ tại cảng nhà và faucet
+- GDD section: §4.3 (quote verbatim):
+  > - Thu nhập faucet từ dân consuming hàng tiêu thụ: mỗi tick, thành phố nhà chuyển cho người chơi `D × P_base × k` (k = 1.0), không lấy từ ngan kho Oris. Đây là **faucet chính**.
+- Problem: gap — GDD chưa chốt đầy đủ điều kiện trừ kho nhà, loại ledger và cấm bán tại cảng nhà.
+- Evidence: owner ruling, T1, 2026-12-12 (phán quyết chủ dự án cho GDD v0.5, đã chốt); đối chiếu code hiện tại: `src/sim/step.ts:195-207` chưa lọc hàng theo cấp mở khoá và ghi lý do `consumer_payment` mà không có loại `faucet` riêng trong `src/sim/ledger.ts:22`.
+- Affected test/assertion (if any): none in T1 — code theo ruling thuộc T2/T3/T4
+- Interim ruling used in code: Dân tiêu thụ trực tiếp từ KHO NGƯỜI CHƠI ở cảng nhà: mỗi tick mỗi hàng đã mở khoá, nếu stock ≥ D thì trừ D và player nhận D × P_base × k (ledger: faucet, lý do consumer_payment). KHÔNG bán hàng cho cảng nhà. Bán chỉ ở Oris qua tàu, tiền trả từ oris_treasury (internal_transfer), giá theo m(S/S_ref) + slippage.
+- Status: ACCEPTED (by owner)
+
+## 2026-12-12 R5 — Điều kiện thắng được xác nhận bằng kết quả sim
+- GDD section: §8.1: `Đạt **cả 3** điều kiện (khả thi trong ≤ 3 giờ chơi):`
+- Problem: ambiguity — bảng dự báo thủ công không quyết định PASS/FAIL của điều kiện thắng thực tế.
+- Evidence: owner ruling, T1, 2026-12-12 (phán quyết chủ dự án cho GDD v0.5, đã chốt).
+- Affected test/assertion (if any): none in T1 — code theo ruling thuộc T2/T3/T4
+- Interim ruling used in code: Điều kiện thắng 80,000 vàng và "cấp 4 trong ≤ 3 ngày": bỏ qua hai bảng gõ tay gold_flow_per_day_by_level và population_growth_requirements trong balance.json. Kết quả phải đến từ sim (T8), PASS/FAIL báo trung thực. FAIL là kết quả hợp lệ, không chỉnh số cho PASS.
+- Status: ACCEPTED (by owner)
+
+## 2026-12-12 R6 — Tồn kho và luồng hàng của Oris
+- GDD section: (không có luật) — gap; gần nhất §4.5: `nếu S[c][g] > 2 × S_ref[c][g]:   Oris mua vào ở P_min (giá sàn)`
+- Problem: gap — GDD không định nghĩa đủ dân số, tồn kho ban đầu/tiêu thụ Oris và giới hạn hàng khi bán ra.
+- Evidence: owner ruling, T1, 2026-12-12 (phán quyết chủ dự án cho GDD v0.5, đã chốt); đối chiếu code hiện tại: `src/sim/npc/oris.ts:48-54` tính lượng bán theo mức thiếu mà không giới hạn theo tồn kho khả dụng.
+- Affected test/assertion (if any): none in T1 — code theo ruling thuộc T2/T3/T4
+- Interim ruling used in code: Oris là thành phố tĩnh pop 200 (cấp 1). Tồn kho khởi đầu: bánh mì 200, hàng khác S = S_ref (hoặc default_sref). Oris tiêu thụ D mỗi tick từ kho của nó. Market maker chỉ MUA khi S > 2×S_ref (trả từ ngân khố, hàng vào kho Oris); phía BÁN chỉ bán từ kho Oris, KHÔNG tạo hàng từ hư không.
+- Status: ACCEPTED (by owner)
+
+## 2026-12-12 R7 — Thuê worker và mua tàu
+- GDD section: §4.3: `| Lương worker | 0.04 | /worker/tick |` và `| Mua tàu mới | 5000 | /tau (khối lượng 50) |`
+- Problem: gap — GDD nêu lương và giá tàu nhưng không chốt điều kiện thuê không giới hạn theo slot hay hành động mua tàu.
+- Evidence: owner ruling, T1, 2026-12-12 (phán quyết chủ dự án cho GDD v0.5, đã chốt); đối chiếu code hiện tại: `src/sim/step.ts:380-382` thuê worker không trừ vàng; `src/sim/state.ts:78-90` không khai báo action mua tàu.
+- Affected test/assertion (if any): none in T1 — code theo ruling thuộc T2/T3/T4
+- Interim ruling used in code: Worker thuê tuỳ ý, giới hạn bởi vàng. Mua tàu: cho phép, giá buy_cost.
+- Status: ACCEPTED (by owner)
+
+## 2026-12-12 R8 — Quy tắc tạm khi GDD còn thiếu
+- GDD section: (không có luật) — gap; gần nhất §0: `5. **Không thêm tính năng ngoài scope.** Mọi đề xuất mới phải đưa vào mục "Backlog" (không có trong bản này).`
+- Problem: gap — GDD không quy định cách chọn giá trị tạm hợp lý cho các luật còn thiếu.
+- Evidence: owner ruling, T1, 2026-12-12 (phán quyết chủ dự án cho GDD v0.5, đã chốt).
+- Affected test/assertion (if any): none in T1 — code theo ruling thuộc T2/T3/T4
+- Interim ruling used in code: Chỗ khác còn thiếu: dùng giá trị tối thiểu hợp lý, ghi GDD_ISSUES, không dừng hỏi.
+- Status: ACCEPTED (by owner)
+
+## 2026-12-12 R9 — Lương worker (phán quyết B)
+- GDD section: §4.3: `| Lương worker | 0.04 | /worker/tick |`
+- Problem: gap — GDD nêu lương nhưng không chốt điều kiện thuê (không phí, ngưỡng khả chi), cách ghi sổ lương, và hành vi khi thiếu tiền trả lương.
+- Evidence: owner ruling B, T2, 2026-12-12 (phán quyết chủ dự án cho GDD v0.5, đã chốt). Verbatim:
+  > "HIRE_WORKER: không thu phí. Chỉ nhận lệnh khi vàng player >= lương 1 tick của toàn bộ worker sau khi thuê ((n_cũ+1) × 40 mg). Không đủ thì từ chối lệnh, ghi lý do vào command log, KHÔNG throw.
+  > Mỗi tick, ở bước kinh tế (đúng vị trí trong thứ tự cập nhật): ledger ghi player → void, amount = n_worker × 40 mg, reason 'wage', kind 'sink'. Ghi một bút toán gộp mỗi tick, không ghi từng worker.
+  > Không đủ tiền trả lương: trả cho số worker tối đa mà vàng hiện có trả được, số còn lại bị cho nghỉ theo thứ tự thuê sau nghỉ trước (deterministic), mỗi lần cho nghỉ đều ghi event. Vàng không bao giờ âm, không có nợ.
+  > Test: thuê lúc thiếu tiền thì bị từ chối; 100 tick × 5 worker = trừ đúng 20.000 mg; hết tiền thì worker bị cho nghỉ, vàng >= 0, invariant vẫn khớp."
+- Affected test/assertion (if any): none — T2 new behavior.
+- Interim ruling used in code: worker count là một số nguyên (không có danh tính từng worker) nên "thuê sau nghỉ trước" tương đương giảm đếm; lương trả đầu bước 4 (bước kinh tế) trước khi faucet; lý do từ chối/cho nghỉ ghi vào event log.
+- Status: ACCEPTED (by owner)
+
+## 2026-12-12 R10 — Vàng số nguyên theo milli-gold (phán quyết A)
+- GDD section: toàn bộ các mức tiền (start_gold, ship.upkeep_per_tick, wage_per_worker_per_tick, p_base, build_cost, ...) là số thực.
+- Problem: gap/contradiction — vàng kiểu float gây trôi số (drift), không bảo toàn chính xác.
+- Evidence: owner ruling A, T2, 2026-12-12 (phán quyết chủ dự án cho GDD v0.5, đã chốt). Verbatim:
+  > "Vàng = số nguyên theo milli-gold: 1 gold = 1000 mg (hằng GOLD_SCALE = 1000 trong một module money duy nhất).
+  > - Lúc load balance.json, đổi mọi mức tiền sang mg bằng Math.round(x*1000), rồi assert x*1000 phải gần nguyên (sai lệch < 1e-9), không thì throw. Như vậy lương 0.04 = 40, phí giữ tàu 0.5 = 500, thuế 0.01 = 10 mg/pop/ngày.
+  > - Công thức ra số lẻ (faucet D×P_base×k) thì tính bằng số nguyên rồi làm tròn xuống (floor), phần dư dồn vào một biến remainder nằm trong state cho từng dòng tiền (theo cặp tài khoản + reason). Tick sau cộng remainder vào, đủ 1 mg thì ghi sổ. Như vậy không mất hay đẻ thêm xu nào, và remainder có trong hash.
+  > - Ledger chỉ nhận số nguyên (Number.isSafeInteger, không thì throw). Invariant 'vàng tổng = đầu + faucet − sink' so bằng ĐÚNG trên số nguyên. Cấm số thực trong state.
+  > - Chỉ đổi ra gold khi hiển thị hoặc xuất CSV.
+  > - Thêm test: pop 499 cá ra 3992 mg/tick; 1000 tick của một dòng tiền lẻ, tổng ghi sổ + remainder = tổng lý thuyết."
+- Affected test/assertion (if any): T2 rewrites gold from float to integer mg; existing assertions kept (relative/behavioral); no assertion weakened.
+- Interim ruling used in code: module `src/sim/money.ts` (GOLD_SCALE=1000, toMg/toGold); loadBalance chuyển đổi toàn bộ trường tiền sang mg; faucet D×P_base×k dùng remainder lẻ (đơn vị 1/10 mg) trong state; hàng tiêu dùng lẻ dùng remainder 1/10000 đơn vị để giữ kho nguyên.
+- Status: ACCEPTED (by owner)
+
+## 2026-12-12 R11 — Sản xuất bị chặn khi vượt cap_per_good
+- GDD section: §2.1 (giới hạn tồn kho `cap_per_good` theo cấp thành phố).
+- Problem: gap — GDD không quy định rõ hành vi khi sản xuất đẩy tồn kho vượt `cap_per_good`.
+- Evidence: owner ruling (review round, T2 fix #2). Verbatim: "Sản xuất bị chặn khi kết quả vượt cap_per_good: công trình dừng, không tiêu input, không tích progress."
+- Affected test/assertion (if any): `tests/production.test.ts` seeds `inventory['lua_mi']=10000` / `['bot_mi']=10000` vượt cap 5000 → sửa thành 1000 (seed không hợp lệ dưới cap), giữ nguyên ý nghĩa từng assertion.
+- Interim ruling used in code: `runProduction` gate cả progress accrual lẫn cycle completion bằng `outputWouldExceedCap(s, def)` dùng `getCityLevel(s.city.level).cap_per_good`; áp dụng cho cả reason 'production' và 'transformation' output.
+- Status: OPEN
+
+## 2026-12-15 T3 - Level 1 household fish assertion contradicts GDD
+- GDD section: §2.2: `Cấp 1: chỉ Bánh mì (cá chưa khai thác vì bến cá cần worker riêng).`
+- Problem: The prior level-1 satisfaction assertion required fish, contrary to the level-1-only-bread rule.
+- Evidence: `npm test -- --run tests/population.test.ts` before implementation; the old assertion checked fish at level 1. GDD §2.2 explicitly excludes fish at level 1.
+- Affected test/assertion (if any): `tests/population.test.ts` satisfaction checks all unlocked consumables, old: level 1 without fish is unsatisfied -> proposed: bread-only stock satisfies level 1; fish is required at level 2.
+- Interim ruling used in code: Level 1 only requires bread; level 2 requires bread and fish.
+- Status: OPEN
+
+## 2026-12-15 T3 - Slice-ineligible level 4+ household consumables
+- GDD section: §2.2: `Cấp 4+: thêm Vải.` and `Cấp 5+: thêm Rum.`
+- Problem: GDD adds cloth/rum to satisfaction at higher levels, but their producers unlock at levels 3–5 and are outside the vertical slice per DECISIONS.md §9.
+- Evidence: `data/balance.json`: `xuong_det.unlock_level=4`, `xuong_rum.unlock_level=5`; DECISIONS.md §9 excludes these buildings from the slice.
+- Affected test/assertion (if any): none.
+- Interim ruling used in code: Under R8, goods not producible in the slice are locked: they are not required for satisfaction or consumed/paid. Effective set: level 1 `[banh_mi]`; levels 2+ `[banh_mi, ca]`.
+- Status: OPEN
+
+## 2026-12-16 T3 - Stock above the lower cap after a downgrade
+- GDD section: §2.1 `| Cấp | Dân số (pop) | Sức chứa kho / hàng (cap_per_good) |` and §3.1 `` | `cap[c][g]` | sức chứa kho **mỗi hàng** (per-good), không phải tổng toàn kho | ``.
+- Problem: Gap. The lower level may change the capacity before existing stock has fallen to the new limit.
+- Evidence: Seed 50 holds 6000 wheat legally at level 2 and falls to level 1 (cap 5000). The following tick triggered `capacity_exceeded` on `player:lua_mi` without an inventory increase. See `tests/population-cause-log.test.ts`.
+- Affected test/assertion (if any): New downgrade regression.
+- Interim ruling used in code: Keep existing units. Continue to block new additions that would exceed the current cap. The checkpoint invariant allows excess carried across a downgrade to stay flat or decrease.
+- Status: OPEN
+
+## 2026-12-16 T4 - Reference stock for raw goods with a positive demand baseline
+- GDD section: §2.2 `` Nguyên liệu thô & sơ chế (Lúa mì, Bột mì, Gỗ, Ván gỗ, Bông, Mía) **không** tiêu thụ trực tiếp bởi dân, nhưng vẫn có `S_ref` mặc định (`default_sref`) để tính giá. `` and `` Nguồn sự thật cho `S_ref`: nếu `demand_baseline > 0` thì `S_ref = D × 3600`; nếu `demand_baseline = 0` thì dùng `default_sref` từ `balance.json`. **Không có trường `consumable` mâu thuẫn.** ``
+- Problem: Contradiction. Wheat, wood, and planks are raw or processed goods with a positive demand baseline.
+- Evidence: Seed 42, tick 1, wheat at population 200 used default stock 2000. The explicit formula yields `0.2 × 0.5 × 3600 = 360`. See `tests/price-table.test.ts`.
+- Affected test/assertion (if any): New market reference regression.
+- Interim ruling used in code: Apply the explicit reference-stock formula to each market item. Domestic consumption continues to use its separate eligibility rules.
+- Status: OPEN
+
+## 2026-12-16 T4 - Slippage window alignment
+- GDD section: §3.3 `` **Cửa sổ slippage:** `N = 300 tick` (số tạm). Trong mỗi cửa sổ, theo dõi khối lượng đã bán/mua cộng dồn `Q_cum` của từng hàng tại từng cảng. Độ sâu thị trường dựa trên `S_ref`, không phải `S`. ``
+- Problem: Gap. The text leaves the window alignment and boundary action order open.
+- Evidence: Seed 42 retained both test counters at tick 300 under the old daily reset. See `tests/slippage.test.ts`.
+- Affected test/assertion (if any): New boundary regression.
+- Interim ruling used in code: Use fixed windows aligned to tick 0, resetting every known port/item counter before commands at each positive multiple of the window size in `balance.json`.
+- Status: OPEN
+
+## 2026-12-16 T4 - Slippage reference of zero and averaging units
+- GDD section: §3.3 `f_sell(r) = 1.0 - 0.5 × r,  clamp vào [0.5, 1.0]       // r = Q_cum / S_ref` and `slippage_sell(q0, q1) = trung bình của f_sell(r) trên khoảng [q0/S_ref, q1/S_ref]` followed by `= (tích phân của f_sell) / (q1 - q0)`.
+- Problem: Gap and ambiguity. A city with population zero can have zero reference stock for goods with a positive demand baseline. The pseudocode uses an unnormalized denominator after describing an average over a normalized interval.
+- Evidence: A bread quote for one unit at Oris with `S_ref = 0` yielded `NaN`. See `tests/slippage.test.ts`.
+- Affected test/assertion (if any): New buy/sell and split-order regression at zero reference stock.
+- Interim ruling used in code: Reuse the one-unit denominator floor in the §3.2 target-price formula. Compute the average over the resulting normalized interval for both sides, equivalently integrating and averaging in quantity units.
+- Status: OPEN
+
+## 2026-12-16 Bankruptcy condition cannot be met as written
+- GDD section: §8.2 `- **Phá sản:** vàng < 0 liên tục 300 tick (5 phút).`
+- Problem: Contradiction. Sinks never take gold below zero (wage ruling R9 lays workers off instead), so `gold < 0` never happens.
+- Evidence: `npm run sweep -- --seeds 100 --ticks 10800 --bot lazy` ended with median gold 0.000 and `Bankrupt: 0/100`.
+- Affected test/assertion (if any): none; new `tests/bankruptcy.test.ts`.
+- Interim ruling used in code: A tick is broke when gold is below one worker's wage per tick. `lose_conditions.bankrupt_ticks` consecutive broke ticks end the sweep run as bankrupt.
+- Status: OPEN

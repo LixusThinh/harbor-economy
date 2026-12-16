@@ -2,9 +2,12 @@
 // Policy interface: policy.act(observation) -> action.
 // Rule-based baseline for Oris and a "builder" player bot. No ML required.
 
-import type { Action, BuildingId, ItemId, NPCId } from './state';
-import type { BuildingDef } from './balance';
-import { BALANCE, getBuilding, getItem } from './balance';
+import type { Action } from './state';
+import type { BuildingId, ItemId, NPCId } from './balance';
+import { BALANCE, getBuilding } from './balance';
+import { GOLD_SCALE } from './money';
+import { getDemand } from './population';
+import { computeRequiredBuildings } from './requirements';
 
 export interface PolicyObservation {
   tick: number;
@@ -40,81 +43,59 @@ export interface Policy {
   act(obs: PolicyObservation): PolicyAction;
 }
 
+// ---------- Shared shipping rule ----------
+
+const SHIP_MIN_CARGO = 40;
+
+/**
+ * Load only a shipment that can actually sail, keeping one round trip of home
+ * bread demand in stock. Selling at Oris is not wired yet (T5), so the cargo
+ * stays aboard and the ship just shuttles.
+ */
+function shipAction(obs: PolicyObservation): PolicyAction | null {
+  const cargo = Object.values(obs.playerShipCargo).reduce((a, b) => a + b, 0);
+  if (obs.playerShipAtOris) return { type: 'SEND_SHIP_HOME' };
+  if (!obs.playerShipAtHome) return null;
+  if (cargo >= SHIP_MIN_CARGO) return { type: 'SEND_SHIP_TO_ORIS' };
+
+  const reserve = getDemand('banh_mi', obs.cityPop) * BALANCE.ship.round_trip_ticks;
+  const spare = Math.floor((obs.playerInventory['banh_mi'] || 0) - reserve);
+  if (spare < SHIP_MIN_CARGO - cargo) return null;
+  return { type: 'LOAD_SHIP', item: 'banh_mi', qty: Math.min(spare, obs.playerShipCapacity - cargo) };
+}
+
 // ---------- Builder bot ----------
-// Builds enough buildings to satisfy demand of current city level.
+// Builds enough buildings to satisfy current demand.
 // Hires workers. Sends ship to Oris when cargo >= 40.
 
 export class BuilderBot implements Policy {
-  private lastBuildTick = 0;
-  private lastHireTick = 0;
-
   act(obs: PolicyObservation): PolicyAction {
-    const { cityLevel, playerGold, playerBuildings, playerWorkerCount, demands } = obs;
+    const { cityLevel, cityPop, playerGold, playerBuildings, playerWorkerCount } = obs;
 
-    // Count buildings by type
-    const buildingCounts: Record<BuildingId, number> = {};
-    for (const b of playerBuildings) {
-      buildingCounts[b.id] = b.count;
-    }
+    const have = {} as Record<BuildingId, number>;
+    for (const b of playerBuildings) have[b.id] = b.count;
 
-    // Determine required buildings for current level
-    const req = this.getRequirementForLevel(cityLevel);
-
-    // Build missing buildings (cheapest first that we can afford)
-    for (const bId of req.buildings) {
-      const have = buildingCounts[bId] || 0;
-      const need = req.buildings.filter((x) => x === bId).length;
-      if (have < need) {
-        const def = getBuilding(bId);
-        if (playerGold >= def.build_cost) {
-          this.lastBuildTick = obs.tick;
-          return { type: 'BUILD', buildingId: bId };
-        }
+    // Build what current demand needs (owner ruling R3: computed, not tabulated).
+    const need = computeRequiredBuildings(cityPop, cityLevel);
+    for (const [bId, count] of Object.entries(need) as [BuildingId, number][]) {
+      if ((have[bId] || 0) < count && playerGold >= getBuilding(bId).build_cost) {
+        return { type: 'BUILD', buildingId: bId };
       }
     }
 
-    // Hire workers if we have building slots unused and can afford wage
-    if (playerWorkerCount < req.worker_count && playerGold >= 100) {
-      // Simple heuristic: hire if we have buildings that need workers
-      const totalSlots = Object.values(playerBuildings).reduce(
-        (sum, b) => sum + b.count * getBuilding(b.id as BuildingId).worker_slots,
-        0
-      );
-      if (playerWorkerCount < totalSlots) {
-        this.lastHireTick = obs.tick;
-        return { type: 'HIRE_WORKER' };
-      }
+    // Staff every slot while there is a comfortable gold buffer.
+    const totalSlots = playerBuildings.reduce(
+      (sum, b) => sum + b.count * getBuilding(b.id).worker_slots,
+      0
+    );
+    if (playerWorkerCount < totalSlots && playerGold >= 100 * GOLD_SCALE) {
+      return { type: 'HIRE_WORKER' };
     }
 
-    // Send ship to Oris when cargo >= 40 and at home
-    const cargoTotal = Object.values(obs.playerShipCargo).reduce((a, b) => a + b, 0);
-    if (obs.playerShipAtHome && cargoTotal >= 40) {
-      return { type: 'SEND_SHIP_TO_ORIS' };
-    }
-
-    // If ship at Oris, unload
-    if (obs.playerShipAtOris && cargoTotal > 0) {
-      return { type: 'UNLOAD_SHIP' };
-    }
-
-    // If ship at home and cargo < 40 but we have bread, load it
-    if (obs.playerShipAtHome && cargoTotal === 0 && obs.playerInventory['banh_mi'] > 0) {
-      return { type: 'LOAD_SHIP', item: 'banh_mi', qty: Math.min(obs.playerInventory['banh_mi'], obs.playerShipCapacity) };
-    }
+    const shipping = shipAction(obs);
+    if (shipping) return shipping;
 
     return { type: 'WAIT' as any };
-  }
-
-  private getRequirementForLevel(level: number) {
-    // Return buildings needed for this level
-    // Based on balance.json population_growth_requirements
-    const reqs: Record<number, { buildings: BuildingId[]; worker_count: number }> = {
-      1: { buildings: ['nong_tra_lua', 'nong_tra_lua', 'coi_xay', 'lo_banh', 'ben_ca'], worker_count: 4 },
-      2: { buildings: ['nong_tra_lua', 'nong_tra_lua', 'nong_tra_lua', 'coi_xay', 'coi_xay', 'lo_banh', 'lo_banh', 'ben_ca'], worker_count: 8 },
-      3: { buildings: ['nong_tra_lua', 'nong_tra_lua', 'nong_tra_lua', 'nong_tra_lua', 'nong_tra_lua', 'coi_xay', 'coi_xay', 'coi_xay', 'lo_banh', 'lo_banh', 'lo_banh', 'lo_banh', 'ben_ca', 'ben_ca'], worker_count: 14 },
-      4: { buildings: ['nong_tra_lua', 'nong_tra_lua', 'nong_tra_lua', 'nong_tra_lua', 'nong_tra_lua', 'nong_tra_lua', 'nong_tra_lua', 'nong_tra_lua', 'coi_xay', 'coi_xay', 'coi_xay', 'coi_xay', 'coi_xay', 'lo_banh', 'lo_banh', 'lo_banh', 'lo_banh', 'lo_banh', 'lo_banh', 'lo_banh', 'ben_ca', 'ben_ca', 'ben_ca'], worker_count: 23 },
-    };
-    return reqs[level] || reqs[1];
   }
 }
 
@@ -122,18 +103,10 @@ export class BuilderBot implements Policy {
 
 export class LazyBot implements Policy {
   act(obs: PolicyObservation): PolicyAction {
-    const cargoTotal = Object.values(obs.playerShipCargo).reduce((a, b) => a + b, 0);
+    const shipping = shipAction(obs);
+    if (shipping) return shipping;
 
-    if (obs.playerShipAtHome && cargoTotal === 0 && obs.playerInventory['banh_mi'] > 0) {
-      return { type: 'LOAD_SHIP', item: 'banh_mi', qty: Math.min(obs.playerInventory['banh_mi'], obs.playerShipCapacity) };
-    }
-    if (obs.playerShipAtHome && cargoTotal >= 40) {
-      return { type: 'SEND_SHIP_TO_ORIS' };
-    }
-    if (obs.playerShipAtOris && cargoTotal > 0) {
-      return { type: 'UNLOAD_SHIP' };
-    }
-    if (obs.playerShipAtHome && obs.playerGold >= 200 && obs.playerInventory['banh_mi'] === 0) {
+    if (obs.playerShipAtHome && obs.playerGold >= 200 * GOLD_SCALE && obs.playerInventory['banh_mi'] === 0) {
       return { type: 'BUILD', buildingId: 'lo_banh' };
     }
     return { type: 'WAIT' as any };

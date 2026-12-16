@@ -4,10 +4,29 @@
 //   npx ts-node src/cli/run.ts --seed 1 --ticks 10800 --bot builder
 //   npx ts-node src/cli/run.ts --sweep --seeds 1000 --bot builder
 
-import { ExtendedState, newExtendedState, Action } from '../sim/state';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { Action, ExtendedState, newExtendedState } from '../sim/state';
 import { step } from '../sim/step';
+import { stateHash } from '../sim/hash';
 import { BALANCE } from '../sim/balance';
-import { BuilderBot, LazyBot, PolicyObservation } from '../sim/policy';
+import { toGold } from '../sim/money';
+import { isBankrupt, nextBrokeTicks } from '../sim/bankruptcy';
+import { BuilderBot, LazyBot, Policy, PolicyObservation } from '../sim/policy';
+import { CommandLogEntry, HashMilestone } from '../sim/replay';
+
+interface CliLog {
+  meta: { seed: number; ticks: number; bot: string; startTick: number };
+  hashes: HashMilestone[];
+  commands: CommandLogEntry[];
+}
+
+interface ExecutedRun {
+  finalState: ExtendedState;
+  log: CommandLogEntry[];
+  hashes: HashMilestone[];
+  rows: string[];
+}
 
 function parseArgs(argv: string[]): Record<string, string> {
   const args: Record<string, string> = {};
@@ -27,9 +46,9 @@ function parseArgs(argv: string[]): Record<string, string> {
   return args;
 }
 
-function makeBot(kind: string): any {
+function makeBot(kind: string): Policy {
   if (kind === 'lazy') return new LazyBot();
-  return new BuilderBot(); // default
+  return new BuilderBot();
 }
 
 function obsFromState(state: ExtendedState): PolicyObservation {
@@ -60,7 +79,7 @@ function obsFromState(state: ExtendedState): PolicyObservation {
     playerShipAtHome: state.player.ship.atHome,
     playerShipAtOris: state.player.ship.atOris,
     orisStock: state.player.inventory,
-    orisDisplayPrice: {},
+    orisDisplayPrice: {} as Record<string, number>,
     trust: 0,
     cityLevel: state.city.level,
     cityPop: state.city.population,
@@ -68,92 +87,89 @@ function obsFromState(state: ExtendedState): PolicyObservation {
   };
 }
 
-function stateHash(state: ExtendedState): string {
-  const s = JSON.stringify({
-    tick: state.tick,
-    gold: state.player.gold,
-    pop: state.city.population,
-    level: state.city.level,
-    inv: state.player.inventory,
-    buildings: state.player.buildings.length,
-  });
-  let h = 2166136261;
-  for (let i = 0; i < s.length; i++) {
-    h ^= s.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return (h >>> 0).toString(16);
-}
-
-function initialBuildings(): { id: string; tileX: number; tileY: number; progress: number; workerCount: number }[] {
-  return [
+/** Shared initial setup used by live simulation, sweeps, and replay. */
+export function buildInitialState(seed: number): ExtendedState {
+  const state = newExtendedState(seed);
+  state.player.buildings = [
     { id: 'nong_tra_lua', tileX: 0, tileY: 0, progress: 0, workerCount: 0 },
     { id: 'nong_tra_lua', tileX: 1, tileY: 0, progress: 0, workerCount: 0 },
     { id: 'coi_xay', tileX: 2, tileY: 0, progress: 0, workerCount: 0 },
     { id: 'lo_banh', tileX: 3, tileY: 0, progress: 0, workerCount: 0 },
     { id: 'ben_ca', tileX: 4, tileY: 0, progress: 0, workerCount: 0 },
   ];
-}
-
-function runSingle(seed: number, ticks: number, botKind: string): void {
-  let state = newExtendedState(seed);
-  const bot = makeBot(botKind);
-  state.player.buildings = initialBuildings() as any;
   state.player.workerCount = 4;
   state.player.workerSlotsUsed = 4;
-
-  console.log('tick,gold,pop,level,building_count,bread_stock,faucet_total,sink_total');
-
-  let lastHash = '';
-  for (let t = 0; t < ticks; t++) {
-    const obs = obsFromState(state);
-    const action = bot.act(obs);
-    const simAction: Action = {
-      type: action.type,
-      item: action.item,
-      qty: action.qty,
-      buildingId: action.buildingId,
-      tileX: action.tileX,
-      tileY: action.tileY,
-      npcId: action.npcId,
-      amount: action.amount,
-    };
-    const result = step(state, [simAction]);
-    state = result.state;
-
-    if (t % 60 === 0 || t === ticks - 1) {
-      const bread = state.player.inventory['banh_mi'] || 0;
-      console.log(
-        `${state.tick},${state.player.gold},${state.city.population},${state.city.level},${state.player.buildings.length},${bread},${state.player.faucetTotal},${state.player.sinkTotal}`
-      );
-    }
-    const h = stateHash(state);
-    if (t === ticks - 1) lastHash = h;
-  }
-
-  console.log(`\n# Final hash (seed=${seed}, ticks=${ticks}, bot=${botKind}): ${lastHash}`);
-  console.log(`# Final gold: ${state.player.gold}`);
-  console.log(`# Final pop: ${state.city.population} (level ${state.city.level})`);
+  return state;
 }
 
-function runSweep(seeds: number, ticks: number, botKind: string): void {
-  let cap4Count = 0;
-  let bankruptCount = 0;
-  const finalGolds: number[] = [];
+function csvRow(state: ExtendedState): string {
+  const bread = state.player.inventory['banh_mi'] || 0;
+  return `${state.tick},${toGold(state.player.gold)},${state.city.population},${state.city.level},${state.player.buildings.length},${bread},${toGold(state.player.faucetTotal)},${toGold(state.player.sinkTotal)}`;
+}
 
-  for (let s = 1; s <= seeds; s++) {
-    let state = newExtendedState(s);
-    const bot = makeBot(botKind);
-    state.player.buildings = initialBuildings() as any;
-    state.player.workerCount = 4;
-    state.player.workerSlotsUsed = 4;
+function executeCommands(
+  initialState: ExtendedState,
+  ticks: number,
+  actionsFor: (state: ExtendedState) => Action[],
+  hashEvery: number
+): ExecutedRun {
+  let state = initialState;
+  const log: CommandLogEntry[] = [];
+  const hashes: HashMilestone[] = [];
+  const rows: string[] = [];
+  for (let i = 0; i < ticks; i++) {
+    const actions = actionsFor(state);
+    log.push({ tick: state.tick, actions });
+    state = step(state, actions).state;
+    if (i % 60 === 0 || i === ticks - 1) rows.push(csvRow(state));
+    if (hashEvery > 0 && state.tick % hashEvery === 0) {
+      hashes.push({ tick: state.tick, hash: stateHash(state) });
+    }
+  }
+  return { finalState: state, log, hashes, rows };
+}
 
-    let reachedCap4 = false;
+function printRun(seed: number, ticks: number, botKind: string, run: ExecutedRun): void {
+  console.log('tick,gold,pop,level,building_count,bread_stock,faucet_total,sink_total');
+  for (const row of run.rows) console.log(row);
+  for (const milestone of run.hashes) {
+    console.log(`# HASH tick=${milestone.tick} ${milestone.hash}`);
+  }
 
-    for (let t = 0; t < ticks; t++) {
-      const obs = obsFromState(state);
-      const action = bot.act(obs);
-      const simAction: Action = {
+  const lastHash = stateHash(run.finalState);
+  console.log(`\n# Final hash (seed=${seed}, ticks=${ticks}, bot=${botKind}): ${lastHash}`);
+  console.log(`# Final gold: ${toGold(run.finalState.player.gold)}`);
+  console.log(`# Final pop: ${run.finalState.city.population} (level ${run.finalState.city.level})`);
+
+  printViolations(run.finalState);
+}
+
+function printViolations(state: ExtendedState): void {
+  if (state.invariantViolations.length === 0) return;
+  console.log(`# INVARIANT VIOLATIONS: ${state.invariantViolations.length}`);
+  for (const v of state.invariantViolations) {
+    console.log(
+      `#   seed=${v.seed} tick=${v.tick} entity=${v.entity} invariant=${v.invariant}: ${v.message}`
+    );
+  }
+}
+
+export function runSingle(
+  seed: number,
+  ticks: number,
+  botKind: string,
+  options: { hashEvery?: number; logPath?: string } = {}
+): ExtendedState {
+  const initialState = buildInitialState(seed);
+  const startTick = initialState.tick;
+  const bot = makeBot(botKind);
+  const hashEvery = options.hashEvery ?? (options.logPath ? 1000 : 0);
+  const run = executeCommands(
+    initialState,
+    ticks,
+    (state) => {
+      const action = bot.act(obsFromState(state));
+      return [{
         type: action.type,
         item: action.item,
         qty: action.qty,
@@ -162,42 +178,162 @@ function runSweep(seeds: number, ticks: number, botKind: string): void {
         tileY: action.tileY,
         npcId: action.npcId,
         amount: action.amount,
-      };
-      const result = step(state, [simAction]);
+      } as Action];
+    },
+    hashEvery
+  );
+  printRun(seed, ticks, botKind, run);
+
+  if (options.logPath) {
+    const output: CliLog = {
+      meta: { seed, ticks, bot: botKind, startTick },
+      hashes: run.hashes,
+      commands: run.log,
+    };
+    mkdirSync(dirname(options.logPath), { recursive: true });
+    writeFileSync(options.logPath, `${JSON.stringify(output, null, 2)}\n`, 'utf8');
+  }
+  return run.finalState;
+}
+
+export function runReplay(logPath: string, hashEvery = 1000): number {
+  const recorded = JSON.parse(readFileSync(logPath, 'utf8')) as CliLog;
+  const { seed, ticks, bot, startTick } = recorded.meta;
+  if (recorded.hashes.length === 0) {
+    throw new Error('replay: command log contains no hash milestones; cannot verify');
+  }
+  if (recorded.commands.length !== ticks) {
+    throw new Error(`replay: expected ${ticks} command entries, got ${recorded.commands.length}`);
+  }
+  const initialState = buildInitialState(seed);
+  if (initialState.tick !== startTick) {
+    throw new Error(`replay: start tick ${startTick} does not match initial tick ${initialState.tick}`);
+  }
+  const recordedHashes = new Map(recorded.hashes.map((milestone) => [milestone.tick, milestone.hash]));
+  let state = initialState;
+  const rows: string[] = [];
+  const hashes: HashMilestone[] = [];
+  for (let i = 0; i < recorded.commands.length; i++) {
+    const entry = recorded.commands[i];
+    if (entry.tick !== state.tick) {
+      throw new Error(`replay: log entry tick ${entry.tick} does not match state tick ${state.tick}`);
+    }
+    state = step(state, entry.actions).state;
+    if (i % 60 === 0 || i === ticks - 1) rows.push(csvRow(state));
+    if (recordedHashes.has(state.tick) ||
+      (recorded.hashes.length === 0 && hashEvery > 0 && state.tick % hashEvery === 0)) {
+      hashes.push({ tick: state.tick, hash: stateHash(state) });
+    }
+  }
+
+  const run: ExecutedRun = { finalState: state, log: recorded.commands, hashes, rows };
+  printRun(seed, ticks, bot, run);
+  for (let i = 0; i < recorded.hashes.length; i++) {
+    const expected = recorded.hashes[i];
+    const got = hashes[i];
+    if (!got || expected.tick !== got.tick || expected.hash !== got.hash) {
+      console.log(`# REPLAY MISMATCH tick=${expected.tick} expected=${expected.hash} got=${got?.hash ?? 'missing'}`);
+      return 1;
+    }
+  }
+  if (recorded.hashes.length > 0 && hashes.length !== recorded.hashes.length) {
+    const got = hashes[recorded.hashes.length];
+    console.log(`# REPLAY MISMATCH tick=${got.tick} expected=missing got=${got.hash}`);
+    return 1;
+  }
+  console.log(`# REPLAY OK (${ticks} ticks, ${recorded.hashes.length} milestones)`);
+  return 0;
+}
+
+export function runSweep(seeds: number, ticks: number, botKind: string): number {
+  let cap4Count = 0;
+  let grewCount = 0;
+  const peakLevels = BALANCE.city_levels.map(() => 0);
+  const finalPops: number[] = [];
+  let bankruptCount = 0;
+  const finalGolds: number[] = [];
+  let hadViolations = false;
+
+  for (let s = 1; s <= seeds; s++) {
+    let state = buildInitialState(s);
+    const bot = makeBot(botKind);
+    let reachedCap4 = false;
+    let peakLevel = state.city.level;
+    const startPop = state.city.population;
+    let brokeTicks = 0;
+
+    for (let t = 0; t < ticks; t++) {
+      const action = bot.act(obsFromState(state));
+      const result = step(state, [{
+        type: action.type,
+        item: action.item,
+        qty: action.qty,
+        buildingId: action.buildingId,
+        tileX: action.tileX,
+        tileY: action.tileY,
+        npcId: action.npcId,
+        amount: action.amount,
+      } as Action]);
       state = result.state;
 
-      if (state.player.gold < 0) {
+      brokeTicks = nextBrokeTicks(brokeTicks, state.player.gold);
+      if (isBankrupt(brokeTicks)) {
         bankruptCount++;
         break;
       }
+      if (!reachedCap4 && state.city.level >= 4) reachedCap4 = true;
+      peakLevel = Math.max(peakLevel, state.city.level);
+    }
 
-      if (!reachedCap4 && state.city.level >= 4) {
-        reachedCap4 = true;
+    if (state.invariantViolations.length > 0) {
+      hadViolations = true;
+      for (const v of state.invariantViolations) {
+        console.log(
+          `# INVARIANT VIOLATION seed=${v.seed} tick=${v.tick} entity=${v.entity} invariant=${v.invariant}: ${v.message}`
+        );
       }
     }
 
     if (reachedCap4) cap4Count++;
+    if (state.city.population > startPop) grewCount++;
+    peakLevels[peakLevel - 1]++;
+    finalPops.push(state.city.population);
     finalGolds.push(state.player.gold);
   }
 
   finalGolds.sort((a, b) => a - b);
+  finalPops.sort((a, b) => a - b);
   const medianGold = finalGolds[Math.floor(finalGolds.length / 2)];
-
   console.log(`# Sweep results (seeds=${seeds}, ticks=${ticks}, bot=${botKind}):`);
   console.log(`# Cap 4 reached: ${cap4Count}/${seeds} (${((cap4Count / seeds) * 100).toFixed(1)}%)`);
+  console.log(`# Grew: ${grewCount}/${seeds}`);
+  console.log(`# Highest level reached: ${peakLevels.map((n, i) => `L${i + 1}=${n}`).join(' ')}`);
+  console.log(`# Median final pop: ${finalPops[Math.floor(finalPops.length / 2)]}`);
   console.log(`# Bankrupt: ${bankruptCount}/${seeds}`);
-  console.log(`# Median gold at tick ${ticks}: ${medianGold}`);
+  console.log(`# Median gold at tick ${ticks}: ${toGold(medianGold)}`);
+  return hadViolations ? 1 : 0;
 }
 
-const args = parseArgs(process.argv);
-const seed = parseInt(args.seed ?? '1', 10);
-const ticks = parseInt(args.ticks ?? '10800', 10);
-const bot = args.bot ?? 'builder';
+export function main(argv: string[] = process.argv): number {
+  const args = parseArgs(argv);
+  const seed = parseInt(args.seed ?? '1', 10);
+  const ticks = parseInt(args.ticks ?? '10800', 10);
+  const bot = args.bot ?? 'builder';
 
-if (args.sweep) {
-  const sweepSeeds = parseInt(args.seeds ?? '1000', 10);
-  runSweep(sweepSeeds, ticks, bot);
-} else {
-  runSingle(seed, ticks, bot);
+  const hashEvery = args['hash-every'] !== undefined
+    ? parseInt(args['hash-every'], 10)
+    : args.log || args.replay ? 1000 : 0;
+  if (args['hash-every'] !== undefined && (!Number.isInteger(hashEvery) || hashEvery < 1)) {
+    throw new Error('--hash-every must be a positive integer');
+  }
+  if (args.replay) return runReplay(args.replay, hashEvery || 1000);
+  if (args.sweep) {
+    return runSweep(parseInt(args.seeds ?? '1000', 10), ticks, bot);
+  }
+  runSingle(seed, ticks, bot, { hashEvery, logPath: args.log });
+  return 0;
 }
 
+if (require.main === module) {
+  process.exitCode = main();
+}

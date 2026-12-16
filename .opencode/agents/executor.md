@@ -1,7 +1,7 @@
 ---
 description: Implements tasks and fixes reviewer findings. The only agent allowed to edit files.
 mode: subagent
-model: opencode/deepseek-v4.1-flash-free
+model: opencode-go/gpt-6-luna
 permissions:
   - action: edit
     resource: "*"

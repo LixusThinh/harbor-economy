@@ -3,8 +3,8 @@
 // Player cannot sell to home port. Buy/sell only at Oris using slippage model.
 
 import type { ItemId } from './balance';
-import { BALANCE, getItem } from './balance';
-import { priceTarget, slippageBuy, slippageSell } from './market';
+import { BALANCE } from './balance';
+import { slippageBuy, slippageSell } from './market';
 
 export interface TradeResult {
   item: ItemId;
@@ -26,8 +26,6 @@ export interface PortContext {
 
 /** Compute sell unit price at a port. Player can only sell at Oris. */
 export function sellPrice(ctx: PortContext, qty: number, qCumBefore: number): TradeResult {
-  const item = getItem(ctx.item);
-  const pBase = item.p_base;
   const spread = BALANCE.spread;
 
   const sRef = ctx.sRef;
@@ -36,9 +34,6 @@ export function sellPrice(ctx: PortContext, qty: number, qCumBefore: number): Tr
   const slip = slippageSell(qCumBefore, qCumAfter, sRef);
   const unitPrice = ctx.display * (1 - spread) * slip;
   const total = qty * unitPrice;
-
-  // Dump check: Q_cum / S_ref > 1
-  const isDump = qCumAfter / sRef > 1;
 
   return {
     item: ctx.item,
@@ -53,7 +48,6 @@ export function sellPrice(ctx: PortContext, qty: number, qCumBefore: number): Tr
 
 /** Compute buy unit price at a port. */
 export function buyPrice(ctx: PortContext, qty: number, qCumBefore: number): TradeResult {
-  const item = getItem(ctx.item);
   const spread = BALANCE.spread;
 
   const sRef = ctx.sRef;
