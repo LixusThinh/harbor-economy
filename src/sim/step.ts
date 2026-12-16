@@ -843,6 +843,135 @@ function shipFreeSpace(ship: { cargo: Record<ItemId, number>; capacity: number }
   return ship.capacity - used;
 }
 
+const EXTENDED_STATE_FIELDS = {
+  tick: true,
+  seed: true,
+  rngState: true,
+  player: true,
+  city: true,
+  npcs: true,
+  prices: true,
+  orisPrices: true,
+  slippageWindow: true,
+  trustDayChange: true,
+  giftedNpcDay: true,
+  lastDay: true,
+  eventLog: true,
+  moneyRemainder: true,
+  itemDemandRemainder: true,
+  ledger: true,
+  nextCommandId: true,
+  appliedCommandIds: true,
+  invariantPeriod: true,
+  invariantCheckpoint: true,
+  invariantViolations: true,
+  contracts: true,
+  loan: true,
+  commandQueue: true,
+} satisfies Record<keyof ExtendedState, true>;
+
+const OMIT_JSON_VALUE = Symbol('omit-json-value');
+
+/**
+ * Copy JSON-compatible data with JSON.stringify/parse value semantics, without
+ * allocating an intermediate serialized string. Arrays normalize omitted
+ * values to null; omitted object members are skipped. `ancestors` tracks only
+ * the current traversal path, so shared references are copied independently as
+ * they are by a JSON round trip.
+ */
+function cloneJsonValue(
+  value: unknown,
+  ancestors: Set<object>,
+  arrayEntry: boolean,
+  key: string
+): unknown | typeof OMIT_JSON_VALUE {
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') {
+    return value;
+  }
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? (Object.is(value, -0) ? 0 : value) : null;
+  }
+  if (typeof value === 'undefined' || typeof value === 'function' || typeof value === 'symbol') {
+    return arrayEntry ? null : OMIT_JSON_VALUE;
+  }
+  if (typeof value === 'bigint') {
+    throw new TypeError('Do not know how to serialize a BigInt');
+  }
+
+  const toJSON: unknown = Reflect.get(value, 'toJSON');
+  if (typeof toJSON === 'function') {
+    const normalized: unknown = Reflect.apply(toJSON, value, [key]);
+    if (normalized !== value) {
+      return cloneJsonValue(normalized, ancestors, arrayEntry, key);
+    }
+  }
+  if (ancestors.has(value)) {
+    throw new TypeError('Converting circular structure to JSON');
+  }
+
+  ancestors.add(value);
+  try {
+    if (Array.isArray(value)) {
+      const cloned: unknown[] = new Array(value.length);
+      for (let index = 0; index < value.length; index++) {
+        const entry = cloneJsonValue(value[index], ancestors, true, String(index));
+        cloned[index] = entry === OMIT_JSON_VALUE ? null : entry;
+      }
+      return cloned;
+    }
+
+    const cloned: Record<string, unknown> = {};
+    for (const property of Object.keys(value)) {
+      const entry = cloneJsonValue(
+        Reflect.get(value, property),
+        ancestors,
+        false,
+        property
+      );
+      if (entry === OMIT_JSON_VALUE) continue;
+      if (property === '__proto__') {
+        Object.defineProperty(cloned, property, {
+          value: entry,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+      } else {
+        cloned[property] = entry;
+      }
+    }
+    return cloned;
+  } finally {
+    ancestors.delete(value);
+  }
+}
+
 function cloneState(s: ExtendedState): ExtendedState {
-  return JSON.parse(JSON.stringify(s));
+  // The mapped key list makes adding a new ExtendedState field a compile-time
+  // reminder to review this clone. The generic fallback still preserves extra
+  // runtime fields (including fields in legacy/future nested records).
+  const cloned: ExtendedState = { ...s };
+  const enumerableKeys = new Set(Object.keys(s));
+  const ancestors = new Set<object>();
+  const copyProperty = (key: string): void => {
+    const value = cloneJsonValue(Reflect.get(s, key), ancestors, false, key);
+    if (value === OMIT_JSON_VALUE) {
+      Reflect.deleteProperty(cloned, key);
+    } else {
+      Reflect.set(cloned, key, value);
+    }
+  };
+
+  for (const key of Object.keys(EXTENDED_STATE_FIELDS)) {
+    if (enumerableKeys.has(key)) copyProperty(key);
+  }
+  for (const key of enumerableKeys) {
+    if (!Object.hasOwn(EXTENDED_STATE_FIELDS, key)) copyProperty(key);
+  }
+  for (const symbol of Object.getOwnPropertySymbols(s)) {
+    if (Object.prototype.propertyIsEnumerable.call(s, symbol)) {
+      Reflect.deleteProperty(cloned, symbol);
+    }
+  }
+  return cloned;
 }
