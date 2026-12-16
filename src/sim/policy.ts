@@ -6,6 +6,7 @@ import type { Action } from './state';
 import type { BuildingId, ItemId, NPCId } from './balance';
 import { BALANCE, getBuilding } from './balance';
 import { GOLD_SCALE } from './money';
+import { getDemand } from './population';
 
 export interface PolicyObservation {
   tick: number;
@@ -39,6 +40,27 @@ export interface PolicyAction {
 
 export interface Policy {
   act(obs: PolicyObservation): PolicyAction;
+}
+
+// ---------- Shared shipping rule ----------
+
+const SHIP_MIN_CARGO = 40;
+
+/**
+ * Load only a shipment that can actually sail, keeping one round trip of home
+ * bread demand in stock. Selling at Oris is not wired yet (T5), so the cargo
+ * stays aboard and the ship just shuttles.
+ */
+function shipAction(obs: PolicyObservation): PolicyAction | null {
+  const cargo = Object.values(obs.playerShipCargo).reduce((a, b) => a + b, 0);
+  if (obs.playerShipAtOris) return { type: 'SEND_SHIP_HOME' };
+  if (!obs.playerShipAtHome) return null;
+  if (cargo >= SHIP_MIN_CARGO) return { type: 'SEND_SHIP_TO_ORIS' };
+
+  const reserve = getDemand('banh_mi', obs.cityPop) * BALANCE.ship.round_trip_ticks;
+  const spare = Math.floor((obs.playerInventory['banh_mi'] || 0) - reserve);
+  if (spare < SHIP_MIN_CARGO - cargo) return null;
+  return { type: 'LOAD_SHIP', item: 'banh_mi', qty: Math.min(spare, obs.playerShipCapacity - cargo) };
 }
 
 // ---------- Builder bot ----------
@@ -82,21 +104,8 @@ export class BuilderBot implements Policy {
       }
     }
 
-    // Send ship to Oris when cargo >= 40 and at home
-    const cargoTotal = Object.values(obs.playerShipCargo).reduce((a, b) => a + b, 0);
-    if (obs.playerShipAtHome && cargoTotal >= 40) {
-      return { type: 'SEND_SHIP_TO_ORIS' };
-    }
-
-    // If ship at Oris, unload
-    if (obs.playerShipAtOris && cargoTotal > 0) {
-      return { type: 'UNLOAD_SHIP' };
-    }
-
-    // If ship at home and cargo < 40 but we have bread, load it
-    if (obs.playerShipAtHome && cargoTotal === 0 && obs.playerInventory['banh_mi'] > 0) {
-      return { type: 'LOAD_SHIP', item: 'banh_mi', qty: Math.min(obs.playerInventory['banh_mi'], obs.playerShipCapacity) };
-    }
+    const shipping = shipAction(obs);
+    if (shipping) return shipping;
 
     return { type: 'WAIT' as any };
   }
@@ -118,17 +127,9 @@ export class BuilderBot implements Policy {
 
 export class LazyBot implements Policy {
   act(obs: PolicyObservation): PolicyAction {
-    const cargoTotal = Object.values(obs.playerShipCargo).reduce((a, b) => a + b, 0);
+    const shipping = shipAction(obs);
+    if (shipping) return shipping;
 
-    if (obs.playerShipAtHome && cargoTotal === 0 && obs.playerInventory['banh_mi'] > 0) {
-      return { type: 'LOAD_SHIP', item: 'banh_mi', qty: Math.min(obs.playerInventory['banh_mi'], obs.playerShipCapacity) };
-    }
-    if (obs.playerShipAtHome && cargoTotal >= 40) {
-      return { type: 'SEND_SHIP_TO_ORIS' };
-    }
-    if (obs.playerShipAtOris && cargoTotal > 0) {
-      return { type: 'UNLOAD_SHIP' };
-    }
     if (obs.playerShipAtHome && obs.playerGold >= 200 * GOLD_SCALE && obs.playerInventory['banh_mi'] === 0) {
       return { type: 'BUILD', buildingId: 'lo_banh' };
     }
