@@ -3,7 +3,7 @@
 // Pure function, no side effects.
 //
 // TICK ORDER (chốt, ghi trong docs/DECISIONS.md):
-//  1. Reset a new slippage window, then receive player/NPC actions
+//  1. Reset new-day trust and slippage windows, then receive player/NPC actions
 //  2. Production (all buildings)
 //  3. Ship movement / port arrival
 //  4. Wages + consumption + faucet (economic step)
@@ -59,6 +59,8 @@ export interface StepContext {
     /** Raw input before JSON cloning can coerce a corrupt nonfinite price to null. */
     previousPrices: Readonly<Record<ItemId, PriceState>>;
     previousOrisPrices: Readonly<Record<ItemId, PriceState>>;
+    /** Oris buy-price trust modifier sampled before this tick's commands. */
+    orisTrustPriceModifier: number;
     /** Set by step 4 (consumption), read by step 6 (population counters). */
     satisfied: boolean;
   };
@@ -92,6 +94,7 @@ export function step(
   s.tick += 1;
 
   const ledger = new Ledger(s);
+  const oris = s.npcs.find((npc) => npc.id === 'oris');
 
   const ctx: StepContext = {
     state: s,
@@ -102,6 +105,7 @@ export function step(
       satisfied: true,
       previousPrices: state.prices,
       previousOrisPrices: state.orisPrices,
+      orisTrustPriceModifier: getTrustBand(oris?.trust ?? BALANCE.trust.start)?.price_modifier ?? 0,
     },
   };
 
@@ -116,6 +120,10 @@ export function step(
 // STEP 1: Nhận hành động người chơi/NPC
 // ================================================================
 function applyCommands(ctx: StepContext): void {
+  const gameDay = Math.floor(ctx.state.tick / BALANCE.day_ticks);
+  if (gameDay !== ctx.state.lastDay) {
+    ctx.state.trustDayChange = {} as Record<string, number>;
+  }
   if (ctx.state.tick % BALANCE.slippage_window_ticks === 0) {
     for (const key of Object.keys(ctx.state.slippageWindow)) {
       ctx.state.slippageWindow[key] = 0;
@@ -414,7 +422,6 @@ function runTrustDailyForget(ctx: StepContext): void {
       }
     }
     s.lastDay = day;
-    s.trustDayChange = {} as Record<string, number>;
     ctx.events.push(`Ngay moi ${day} o tick ${s.tick}`);
   }
 }
@@ -628,17 +635,72 @@ function applyAction(ctx: StepContext, action: Action, commandId: number): void 
       break;
     }
     case 'GIFT': {
-      const npc = s.npcs.find((n) => n.id === action.npcId);
-      if (npc) {
-        const res = applyTrustChange(npc.id, npc.trust, 5, 0);
-        npc.trust = res.newTrust;
-      }
+      applyGift(ctx, action, commandId);
       break;
     }
     case 'REPAY_LOAN':
     case 'TAKE_LOAN':
       break;
   }
+}
+
+function applyGift(ctx: StepContext, action: Action, commandId: number): void {
+  const s = ctx.state;
+  const reject = (reason: string): void => {
+    const message = `Tu choi GIFT o tick ${s.tick}: ${reason}`;
+    s.eventLog.push(message);
+    ctx.events.push(message);
+  };
+  const npc = s.npcs.find((candidate) => candidate.id === action.npcId);
+  if (!npc) {
+    reject('khong tim thay NPC');
+    return;
+  }
+  const item = action.item;
+  if (!item || !BALANCE.items.some((definition) => definition.id === item)) {
+    reject('mat hang khong hop le');
+    return;
+  }
+  const qty = action.qty;
+  if (!Number.isSafeInteger(qty) || qty! <= 0) {
+    reject('so luong khong hop le');
+    return;
+  }
+  if (npc.id !== 'oris') {
+    reject('khong co tai khoan kho hang duoc ho tro');
+    return;
+  }
+  if ((s.player.inventory[item] || 0) < qty!) {
+    reject('khong du hang trong kho nguoi choi');
+    return;
+  }
+  if ((npc.inventory[item] || 0) + qty! > getCityLevel(1).cap_per_good) {
+    reject('kho NPC da day');
+    return;
+  }
+  const gameDay = Math.floor(s.tick / BALANCE.day_ticks);
+  if (s.giftedNpcDay[npc.id] === gameDay) {
+    reject('NPC da nhan qua trong ngay game nay');
+    return;
+  }
+
+  ctx.ledger.transferItem(s.tick, item, 'player', 'oris', qty!);
+  const dayChange = s.trustDayChange[npc.id] || 0;
+  const result = applyTrustChange(
+    npc.id,
+    npc.trust,
+    BALANCE.trust.gift,
+    dayChange
+  );
+  npc.trust = result.newTrust;
+  npc.lastInteractionTick = s.tick;
+  s.trustDayChange[npc.id] = dayChange + Math.abs(result.delta);
+  s.giftedNpcDay[npc.id] = gameDay;
+
+  const giftMessage = `Gift ${npc.id}: cmd=${commandId} tick=${s.tick} item=${item} qty=${qty}`;
+  const trustMessage = `Trust ${npc.id}: cmd=${commandId} tick=${s.tick} delta=${result.delta} ${result.oldTrust}->${result.newTrust} (gift)`;
+  s.eventLog.push(giftMessage, trustMessage);
+  ctx.events.push(giftMessage, trustMessage);
 }
 
 function applyOrisTrade(ctx: StepContext, action: Action, commandId: number): void {
@@ -678,7 +740,11 @@ function applyOrisTrade(ctx: StepContext, action: Action, commandId: number): vo
     reject('khong tim thay trust Oris');
     return;
   }
-  const trustModifier = isSell ? 0 : (getTrustBand(trustNpc.trust)?.price_modifier ?? 0);
+  if (!isSell && getTrustBand(trustNpc.trust)?.no_sell_any_port === true) {
+    reject('trust band no_sell_any_port');
+    return;
+  }
+  const trustModifier = isSell ? 0 : ctx.scratch.orisTrustPriceModifier;
   const portContext = {
     port: 'oris' as const,
     item,

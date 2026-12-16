@@ -151,6 +151,7 @@ export interface SimState {
   slippageWindow: Record<string, number>; // key: `${port}:${itemId}`
   // Trust change tracking per day
   trustDayChange: Record<NPCId, number>; // key: npcId -> change this day
+  giftedNpcDay: Record<NPCId, number>; // key: npcId -> game day of last successful gift
   lastDay: number; // last day tick boundary processed
   eventLog: string[];
   // Money streams that produce fractional mg per tick: key `${account}:${item}:${reason}`
@@ -274,6 +275,7 @@ export function newExtendedState(seed: number): ExtendedState {
     orisPrices: {} as Record<ItemId, PriceState>,
     slippageWindow: {},
     trustDayChange: {} as Record<NPCId, number>,
+    giftedNpcDay: {} as Record<NPCId, number>,
     lastDay: 0,
     eventLog: [],
     moneyRemainder: {},
@@ -373,6 +375,7 @@ export interface ReadonlyState {
   orisPrices: Record<ItemId, PriceState>;
   slippageWindow: Record<string, number>;
   trustDayChange: Record<NPCId, number>;
+  giftedNpcDay: Record<NPCId, number>;
   lastDay: number;
   eventLog: string[];
   contracts: Contract[];

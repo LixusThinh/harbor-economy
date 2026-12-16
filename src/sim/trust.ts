@@ -39,6 +39,7 @@ export function applyTrustChange(
   }
 
   const newTrust = Math.max(BALANCE.trust.min, Math.min(BALANCE.trust.max, oldTrust + cappedDelta));
+  const actualDelta = newTrust - oldTrust;
 
   const oldBand = getTrustBand(oldTrust);
   const newBand = getTrustBand(newTrust);
@@ -48,7 +49,7 @@ export function applyTrustChange(
     npcId,
     oldTrust,
     newTrust,
-    delta: cappedDelta,
+    delta: actualDelta,
     bandChanged,
     oldBand: oldBand?.label,
     newBand: newBand?.label,
