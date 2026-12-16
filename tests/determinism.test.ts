@@ -6,6 +6,17 @@ import { step } from '@/sim/step.js';
 import { runSimulation, replayWithHashes } from '@/sim/replay.js';
 import { snapshotBalances } from '@/sim/invariants.js';
 import { BALANCE } from '@/sim/balance.js';
+import { stateHash } from '@/sim/hash.js';
+
+function runInChunks(seed: number, ticks: number, chunkSize: number): string {
+  let state = newExtendedState(seed);
+  for (let elapsed = 0; elapsed < ticks;) {
+    const chunk = Math.min(chunkSize, ticks - elapsed);
+    for (let i = 0; i < chunk; i++) state = step(state, []).state;
+    elapsed += chunk;
+  }
+  return stateHash(state);
+}
 
 function runWithActions(seed: number, tickCount: number): string {
   let state = newExtendedState(seed);
@@ -63,6 +74,13 @@ describe('determinism', () => {
     const h1 = runWithActions(7, 5000);
     const h2 = runWithActions(7, 5000);
     expect(h1).toBe(h2);
+  });
+
+  it('produces the same full-state hash for outer tick chunks 1, 7, 60 and 1000', () => {
+    const hashes = [1, 7, 60, 1000].map((chunkSize) =>
+      runInChunks(42, 1200, chunkSize)
+    );
+    expect(new Set(hashes).size).toBe(1);
   });
 
   it('replays identical full-state hashes through population and city-level transitions', () => {

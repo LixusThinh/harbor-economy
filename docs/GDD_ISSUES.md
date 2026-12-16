@@ -198,7 +198,7 @@ Entry format:
 - Problem: The GDD gives a 50-unit profitable cargo example but does not define the bot's minimum profitable load.
 - Evidence: T5 replaces the hardcoded 40-unit bot threshold with a named fraction of configured ship capacity.
 - Affected test/assertion (if any): `tests/bot-ship.test.ts` previously expected `SEND_SHIP_HOME` immediately at Oris with cargo; changed to require a `SELL_AT_ORIS` action first per the new trade command flow.
-- Interim ruling used in code: Bot minimum cargo is `floor(BALANCE.ship.capacity * SHIP_MIN_CARGO_RATIO)` with `SHIP_MIN_CARGO_RATIO = 0.8`; the existing round-trip bread reserve is unchanged.
+- Interim ruling used in code: Bot minimum cargo is `floor(obs.playerShipCapacity * SHIP_MIN_CARGO_RATIO)` with `SHIP_MIN_CARGO_RATIO = 0.8` (`SHIP_MIN_CARGO = 40` at default capacity 50). Home bread reserve is `max(ceil(demand * lo_banh.cycle_ticks * SHIP_SAFETY_CYCLES), max(0, demand - staffedBreadRate) * round_trip_ticks)` with `SHIP_SAFETY_CYCLES = 6` (180 ticks when staffed, falling back to full 600-tick drain when unstaffed so home transition shortages never increase).
 - Status: OPEN
 
 ## 2026-12-16 T5 correction - Market maker uses Oris stock with mean-reverting direction
