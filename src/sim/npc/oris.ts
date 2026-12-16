@@ -2,7 +2,7 @@
 // execution and all state mutation remain in the simulation.
 
 import type { ItemId } from '../balance';
-import { BALANCE, getItem } from '../balance';
+import { BALANCE, getCityLevel, getItem } from '../balance';
 import { MARKET_MAKER_MAX_TREASURY_SPEND_PER_TICK } from '../config';
 import type { ReadonlyState } from '../state';
 import { getDemand } from '../population';
@@ -45,27 +45,28 @@ export function buildOrisObservation(state: ReadonlyState): OrisObservation {
 
 export class DefaultOrisPolicy implements OrisPolicy {
   act(obs: OrisObservation): OrisAction {
-    if (!obs.shipDockedAtOris) return { type: 'wait' };
     const { buy_trigger_ratio, sell_trigger_ratio } = BALANCE.market_maker;
+    const orisPop = getCityLevel(1).pop;
     for (const item of BALANCE.consumable_items) {
       const def = getItem(item);
       const sRef = def.demand_baseline > 0
-        ? getDemand(item, 200) * BALANCE.day_ticks
+        ? getDemand(item, orisPop) * BALANCE.day_ticks
         : def.default_sref;
       // With no reference demand there is no defined surplus/shortage trigger.
       if (sRef <= 0) continue;
       const orisStock = obs.orisStock[item] || 0;
-      if (orisStock < sell_trigger_ratio * sRef) {
-        const needed = Math.ceil(sell_trigger_ratio * sRef - orisStock);
+      if (orisStock > buy_trigger_ratio * sRef) {
+        const excess = Math.ceil(orisStock - buy_trigger_ratio * sRef);
         const pMin = BALANCE.m_min * def.p_base;
-        const affordable = Math.floor(
-          (obs.orisGold * MARKET_MAKER_MAX_TREASURY_SPEND_PER_TICK) / pMin
-        );
-        const qty = Math.min(needed, affordable);
+        const affordable = pMin > 0
+          ? Math.floor((obs.orisGold * MARKET_MAKER_MAX_TREASURY_SPEND_PER_TICK) / pMin)
+          : 0;
+        const qty = Math.min(excess, affordable);
         if (qty >= 1) return { type: 'market_maker_buy', item, qty };
       }
-      if (orisStock > buy_trigger_ratio * sRef) {
-        const qty = Math.floor(orisStock - buy_trigger_ratio * sRef);
+      if (orisStock < sell_trigger_ratio * sRef) {
+        const deficit = Math.ceil(sell_trigger_ratio * sRef - orisStock);
+        const qty = Math.min(deficit, orisStock);
         if (qty >= 1) return { type: 'market_maker_sell', item, qty };
       }
     }

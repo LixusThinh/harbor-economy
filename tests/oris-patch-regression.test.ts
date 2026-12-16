@@ -128,7 +128,7 @@ describe('T5-P1 Oris market maker and trust regressions', () => {
             )
             .reduce((sum, e) => sum + e.qty, 0);
           expect((getOris(state).inventory[item.id] || 0) - (prevOrisInv[item.id] || 0)).toBe(
-            -consumedThisTick
+            0 - consumedThisTick
           );
         }
 
@@ -194,7 +194,7 @@ describe('T5-P1 Oris market maker and trust regressions', () => {
             )
             .reduce((sum, e) => sum + e.qty, 0);
           expect((getOris(state).inventory[item.id] || 0) - (prevOrisInv[item.id] || 0)).toBe(
-            -consumedThisTick
+            0 - consumedThisTick
           );
         }
 

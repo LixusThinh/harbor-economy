@@ -31,11 +31,14 @@ import {
 import { applyTrustChange, applyDailyForget } from './trust';
 import { Ledger } from './ledger';
 import { checkInvariants, snapshotBalances } from './invariants';
-import { MARKET_MAKER_MAX_TREASURY_SPEND_PER_TICK } from './config';
 import {
   buildOrisObservation,
   getOrisPolicy,
 } from './npc/oris';
+
+function getOrisPop(): number {
+  return getCityLevel(1).pop;
+}
 
 export interface StepResult {
   state: ExtendedState;
@@ -241,11 +244,12 @@ function runConsumptionAndFaucet(ctx: StepContext): void {
   }
 
   const orisInventory = s.npcs.find((npc) => npc.id === 'oris')!.inventory;
+  const orisPop = getOrisPop();
   const orisBread = orisInventory.banh_mi || 0;
-  const orisBreadDemand = getDemand('banh_mi', 200);
+  const orisBreadDemand = getDemand('banh_mi', orisPop);
   if (orisBread >= orisBreadDemand) {
     const demandTenths = Math.round(getItem('banh_mi').demand_baseline * 10);
-    ctx.ledger.consumeStream(s.tick, 'oris', 'banh_mi', demandTenths, 200, 'consumption');
+    ctx.ledger.consumeStream(s.tick, 'oris', 'banh_mi', demandTenths, orisPop, 'consumption');
   }
 
   // Step 6 needs this tick's satisfaction.
@@ -318,7 +322,7 @@ function runMarketMakerAndPrices(ctx: StepContext): void {
     existing.display = smoothPrice(previous, target);
 
     const orisSRef = item.demand_baseline > 0
-      ? getDemand(itemId, 200) * BALANCE.day_ticks
+      ? getDemand(itemId, getOrisPop()) * BALANCE.day_ticks
       : item.default_sref;
     const orisStock = s.npcs.find((npc) => npc.id === 'oris')!.inventory[itemId] || 0;
     const orisTarget = priceTarget(item.p_base, orisStock, orisSRef);
@@ -347,34 +351,12 @@ function runOrisMarketMaker(ctx: StepContext): void {
     ctx.events.push(`Tu choi market maker action khong hop le o tick ${s.tick}`);
     return;
   }
-  const requestedQty = requested as number;
-  const ship = s.player.ship;
-  if (!ship.atOris || ship.ticksToArrival !== 0) return;
-  const orisInventory = s.npcs.find((npc) => npc.id === 'oris')!.inventory;
-
-  const pMin = BALANCE.m_min * getItem(itemId).p_base;
-  const pMax = BALANCE.m_max * getItem(itemId).p_base;
-  if (action.type === 'market_maker_buy') {
-    const capFree = getCityLevel(1).cap_per_good - (orisInventory[itemId] || 0);
-    const affordable = pMin > 0
-      ? Math.floor((s.city.gold * MARKET_MAKER_MAX_TREASURY_SPEND_PER_TICK) / pMin)
-      : 0;
-    const qty = Math.min(requestedQty, ship.cargo[itemId] || 0, capFree, affordable);
-    if (qty <= 0) return;
-    const amount = Math.round(qty * pMin);
-    if (amount <= 0 || amount > s.city.gold) return;
-    ctx.ledger.transferItem(s.tick, itemId, 'ship', 'oris', qty);
-    ctx.ledger.internalTransfer(s.tick, 'oris_treasury', 'player', amount, 'market_maker_buy', undefined, itemId);
-  } else {
-    const shipFree = shipFreeSpace(ship);
-    const affordable = pMax > 0 ? Math.floor(s.player.gold / pMax) : 0;
-    const qty = Math.min(requestedQty, orisInventory[itemId] || 0, shipFree, affordable);
-    if (qty <= 0) return;
-    const amount = Math.round(qty * pMax);
-    if (amount <= 0 || amount > s.player.gold) return;
-    ctx.ledger.transferItem(s.tick, itemId, 'oris', 'ship', qty);
-    ctx.ledger.internalTransfer(s.tick, 'player', 'oris_treasury', amount, 'market_maker_sell', undefined, itemId);
-  }
+  // Interim ruling (docs/GDD_ISSUES.md — "Đối tác giao dịch của market maker chưa định nghĩa"):
+  // GDD §4.5 defines no counterparty for market-maker trades, R6 forbids creating goods/gold
+  // from thin air, and owner decision forbids unsolicited trades with the player, ship, or
+  // player inventory. Market maker does not initiate autonomous transfers; its role is limited
+  // to (i) returning §4.5 intent from DefaultOrisPolicy for observation/logging (T6) and
+  // (ii) floor/ceiling pricing applied to explicit player commands (SELL_AT_ORIS, BUY_AT_ORIS).
 }
 
 // ================================================================
@@ -415,7 +397,7 @@ function runTrustDailyForget(ctx: StepContext): void {
   const day = Math.floor(s.tick / BALANCE.day_ticks);
   if (day !== s.lastDay) {
     const taxGoldPerPop = BALANCE.tax.resident_per_day_per_pop / GOLD_SCALE;
-    const residentTaxMg = Math.round(200 * toMg(taxGoldPerPop));
+    const residentTaxMg = Math.round(getOrisPop() * toMg(taxGoldPerPop));
     if (residentTaxMg > 0) {
       ctx.ledger.faucet(s.tick, 'oris_treasury', residentTaxMg, 'resident_tax');
     }
@@ -686,7 +668,7 @@ function applyOrisTrade(ctx: StepContext, action: Action, commandId: number): vo
     return;
   }
   const sRef = itemDef.demand_baseline > 0
-    ? getDemand(item, 200) * BALANCE.day_ticks
+    ? getDemand(item, getOrisPop()) * BALANCE.day_ticks
     : itemDef.default_sref;
   const display = s.orisPrices[item]?.display ?? itemDef.p_base;
   const key = isSell ? `oris:${item}` : `oris:${item}:buy`;

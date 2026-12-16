@@ -2,7 +2,7 @@
 // Serializable simulation state. Pure data, no methods.
 
 import type { ItemId, BuildingId, NPCId } from './balance';
-import { BALANCE } from './balance';
+import { BALANCE, getCityLevel } from './balance';
 
 // Re-export the id unions so other sim modules can import them from state.
 export type { ItemId, BuildingId, NPCId } from './balance';
@@ -217,12 +217,13 @@ export interface QueuedCommands {
 }
 
 export function newExtendedState(seed: number): ExtendedState {
+  const level1Pop = getCityLevel(1).pop;
   const orisInventory = Object.fromEntries(BALANCE.items.map((item) => [
     item.id,
     item.id === 'banh_mi'
       ? 200
       : item.demand_baseline > 0
-        ? Math.round((200 / 1000) * item.demand_baseline * BALANCE.day_ticks)
+        ? Math.round((level1Pop / 1000) * item.demand_baseline * BALANCE.day_ticks)
         : item.default_sref,
   ])) as Record<ItemId, number>;
   return {
@@ -253,7 +254,7 @@ export function newExtendedState(seed: number): ExtendedState {
     city: {
       gold: BALANCE.cash_flow.city_treasury_oris.initial_gold,
       dumpCount: 0,
-      population: 200,
+      population: level1Pop,
       level: 1,
       faucetTotal: 0,
       sinkTotal: 0,
@@ -292,7 +293,7 @@ export function newExtendedState(seed: number): ExtendedState {
         ship: {} as Record<ItemId, number>,
         oris: { ...orisInventory },
       },
-      population: 200,
+      population: level1Pop,
       level: 1,
       populationChangesCount: 0,
     },

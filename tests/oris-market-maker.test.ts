@@ -50,15 +50,13 @@ describe('Oris market maker', () => {
     ]);
 
     const actionBefore = policy.act(observation);
-    const sRef = getDemand('banh_mi', 200) * BALANCE.day_ticks;
+    const sRef = getDemand('banh_mi', getCityLevel(1).pop) * BALANCE.day_ticks;
+    const orisBread = state.npcs.find((npc) => npc.id === 'oris')!.inventory.banh_mi;
     const expectedQty = Math.min(
-      Math.ceil(BALANCE.market_maker.sell_trigger_ratio * sRef - state.npcs.find((npc) => npc.id === 'oris')!.inventory.banh_mi),
-      Math.floor(
-        (state.city.gold * MARKET_MAKER_MAX_TREASURY_SPEND_PER_TICK)
-          / (BALANCE.m_min * getItem('banh_mi').p_base)
-      )
+      Math.ceil(BALANCE.market_maker.sell_trigger_ratio * sRef - orisBread),
+      orisBread
     );
-    expect(actionBefore).toEqual({ type: 'market_maker_buy', item: 'banh_mi', qty: expectedQty });
+    expect(actionBefore).toEqual({ type: 'market_maker_sell', item: 'banh_mi', qty: expectedQty });
     state.player.gold = 1;
     state.player.inventory.banh_mi = 456;
     state.player.buildings.push({
@@ -75,12 +73,28 @@ describe('Oris market maker', () => {
     expect(policy.act(afterPrivateChanges)).toEqual(actionBefore);
   });
 
-  it('buys scarce Oris stock from docked ship cargo and clamps by treasury/cargo', () => {
+  it('intends market_maker_buy when S > 2*S_ref (bounded by treasury) and performs zero unsolicited trades with docked ship/player', () => {
     const state = newExtendedState(10);
+    const orisBefore = state.npcs.find((npc) => npc.id === 'oris')!;
+    orisBefore.inventory.banh_mi = 3_000;
     state.player.ship.atHome = false;
     state.player.ship.atOris = true;
     state.player.ship.cargo.banh_mi = 2;
-    state.city.gold = 100_000; // 10% treasury budget buys only one unit at P_min
+    state.city.gold = 100_000; // 10% treasury budget at P_min (8_000 mg) affords 1 unit
+
+    const sRef = getDemand('banh_mi', getCityLevel(1).pop) * BALANCE.day_ticks;
+    const pMin = BALANCE.m_min * getItem('banh_mi').p_base;
+    const expectedQty = Math.min(
+      Math.ceil(orisBefore.inventory.banh_mi - BALANCE.market_maker.buy_trigger_ratio * sRef),
+      Math.floor((state.city.gold * MARKET_MAKER_MAX_TREASURY_SPEND_PER_TICK) / pMin)
+    );
+    expect(expectedQty).toBe(1);
+    expect(new DefaultOrisPolicy().act(buildOrisObservation(state))).toEqual({
+      type: 'market_maker_buy',
+      item: 'banh_mi',
+      qty: expectedQty,
+    });
+
     const original = getOrisPolicy();
     setOrisPolicy({
       act: () => ({ type: 'market_maker_buy', item: 'banh_mi', qty: 1000 }),
@@ -89,36 +103,56 @@ describe('Oris market maker', () => {
     setOrisPolicy(original);
 
     const oris = result.state.npcs.find((npc) => npc.id === 'oris')!;
-    expect(oris.inventory.banh_mi).toBe(201);
-    expect(result.state.player.ship.cargo.banh_mi).toBe(1);
-    expect(result.state.city.gold).toBe(92_000);
-    expect(result.state.player.gold).toBe(BALANCE.start_gold + 8_000);
-    expect(result.state.ledger.items.some((entry) =>
-      entry.from === 'ship' && entry.to === 'oris' && entry.qty === 1
-    )).toBe(true);
-    expect(result.state.ledger.gold.some((entry) =>
-      entry.reason === 'market_maker_buy' && entry.from === 'oris_treasury' && entry.to === 'player'
-    )).toBe(true);
+    expect(oris.inventory.banh_mi).toBe(3_000);
+    expect(result.state.player.ship.cargo.banh_mi).toBe(2);
+    expect(result.state.city.gold).toBe(100_000);
+    expect(result.state.player.gold).toBe(BALANCE.start_gold);
+    expect(result.state.ledger.items).toEqual([]);
+    expect(result.state.ledger.gold).toEqual([]);
   });
 
-  it('sells Oris oversupply only into docked ship space and clamps to player gold', () => {
+  it('intends market_maker_sell when S < 0.5*S_ref (bounded by Oris stock) and performs zero unsolicited trades with docked ship/player', () => {
     const state = newExtendedState(11);
     const oris = state.npcs.find((npc) => npc.id === 'oris')!;
     state.player.ship.atHome = false;
     state.player.ship.atOris = true;
+    state.player.ship.cargo.banh_mi = 10;
     state.player.gold = 5_000_000;
-    oris.inventory.banh_mi = 3_000;
 
-    const action = new DefaultOrisPolicy().act(buildOrisObservation(state));
+    // Default Oris bread stock (200) is below 0.5 * sRef (360) -> market_maker_sell intent.
+    const sRef = getDemand('banh_mi', getCityLevel(1).pop) * BALANCE.day_ticks;
+    const defaultAction = new DefaultOrisPolicy().act(buildOrisObservation(state));
+    expect(defaultAction).toEqual({
+      type: 'market_maker_sell',
+      item: 'banh_mi',
+      qty: Math.min(Math.ceil(BALANCE.market_maker.sell_trigger_ratio * sRef - 200), 200),
+    });
+
+    // Bounded by available Oris stock; zero stock produces wait (no goods from thin air).
+    oris.inventory.banh_mi = 5;
+    expect(new DefaultOrisPolicy().act(buildOrisObservation(state))).toEqual({
+      type: 'market_maker_sell',
+      item: 'banh_mi',
+      qty: 5,
+    });
+    oris.inventory.banh_mi = 0;
+    expect(new DefaultOrisPolicy().act(buildOrisObservation(state))).toEqual({ type: 'wait' });
+
+    oris.inventory.banh_mi = 200;
+    const original = getOrisPolicy();
+    setOrisPolicy({
+      act: () => ({ type: 'market_maker_sell', item: 'banh_mi', qty: 50 }),
+    });
     const result = step(state, [], [DEFAULT_STEPS[4]]);
+    setOrisPolicy(original);
+
     const after = result.state.npcs.find((npc) => npc.id === 'oris')!;
-    expect(action).toMatchObject({ type: 'market_maker_sell', item: 'banh_mi' });
-    expect(result.state.player.ship.cargo.banh_mi).toBe(result.state.player.ship.capacity);
-    expect(after.inventory.banh_mi).toBe(3_000 - result.state.player.ship.capacity);
-    expect(result.state.player.gold).toBeLessThan(5_000_000);
-    expect(result.state.ledger.items.some((entry) =>
-      entry.from === 'oris' && entry.to === 'ship'
-    )).toBe(true);
+    expect(result.state.player.ship.cargo.banh_mi).toBe(10);
+    expect(after.inventory.banh_mi).toBe(200);
+    expect(result.state.player.gold).toBe(5_000_000);
+    expect(result.state.city.gold).toBe(BALANCE.cash_flow.city_treasury_oris.initial_gold);
+    expect(result.state.ledger.items).toEqual([]);
+    expect(result.state.ledger.gold).toEqual([]);
     expect(after.inventory.banh_mi).toBeGreaterThanOrEqual(0);
     expect(after.inventory.banh_mi).toBeLessThanOrEqual(getCityLevel(1).cap_per_good);
   });
