@@ -7,6 +7,7 @@ import type { BuildingId, ItemId, NPCId } from './balance';
 import { BALANCE, getBuilding } from './balance';
 import { GOLD_SCALE } from './money';
 import { getDemand } from './population';
+import { computeRequiredBuildings } from './requirements';
 
 export interface PolicyObservation {
   tick: number;
@@ -64,62 +65,37 @@ function shipAction(obs: PolicyObservation): PolicyAction | null {
 }
 
 // ---------- Builder bot ----------
-// Builds enough buildings to satisfy demand of current city level.
+// Builds enough buildings to satisfy current demand.
 // Hires workers. Sends ship to Oris when cargo >= 40.
 
 export class BuilderBot implements Policy {
   act(obs: PolicyObservation): PolicyAction {
-    const { cityLevel, playerGold, playerBuildings, playerWorkerCount } = obs;
+    const { cityLevel, cityPop, playerGold, playerBuildings, playerWorkerCount } = obs;
 
-    // Count buildings by type
-    const buildingCounts = {} as Record<BuildingId, number>;
-    for (const b of playerBuildings) {
-      buildingCounts[b.id] = b.count;
-    }
+    const have = {} as Record<BuildingId, number>;
+    for (const b of playerBuildings) have[b.id] = b.count;
 
-    // Determine required buildings for current level
-    const req = this.getRequirementForLevel(cityLevel);
-
-    // Build missing buildings (cheapest first that we can afford)
-    for (const bId of req.buildings) {
-      const have = buildingCounts[bId] || 0;
-      const need = req.buildings.filter((x) => x === bId).length;
-      if (have < need) {
-        const def = getBuilding(bId);
-        if (playerGold >= def.build_cost) {
-          return { type: 'BUILD', buildingId: bId };
-        }
+    // Build what current demand needs (owner ruling R3: computed, not tabulated).
+    const need = computeRequiredBuildings(cityPop, cityLevel);
+    for (const [bId, count] of Object.entries(need) as [BuildingId, number][]) {
+      if ((have[bId] || 0) < count && playerGold >= getBuilding(bId).build_cost) {
+        return { type: 'BUILD', buildingId: bId };
       }
     }
 
-    // Hire workers if we have building slots unused and can afford wage
-    if (playerWorkerCount < req.worker_count && playerGold >= 100 * GOLD_SCALE) {
-      // Simple heuristic: hire if we have buildings that need workers
-      const totalSlots = Object.values(playerBuildings).reduce(
-        (sum, b) => sum + b.count * getBuilding(b.id as BuildingId).worker_slots,
-        0
-      );
-      if (playerWorkerCount < totalSlots) {
-        return { type: 'HIRE_WORKER' };
-      }
+    // Staff every slot while there is a comfortable gold buffer.
+    const totalSlots = playerBuildings.reduce(
+      (sum, b) => sum + b.count * getBuilding(b.id).worker_slots,
+      0
+    );
+    if (playerWorkerCount < totalSlots && playerGold >= 100 * GOLD_SCALE) {
+      return { type: 'HIRE_WORKER' };
     }
 
     const shipping = shipAction(obs);
     if (shipping) return shipping;
 
     return { type: 'WAIT' as any };
-  }
-
-  private getRequirementForLevel(level: number) {
-    // Return buildings needed for this level
-    // Based on balance.json population_growth_requirements
-    const reqs: Record<number, { buildings: BuildingId[]; worker_count: number }> = {
-      1: { buildings: ['nong_tra_lua', 'nong_tra_lua', 'coi_xay', 'lo_banh', 'ben_ca'], worker_count: 4 },
-      2: { buildings: ['nong_tra_lua', 'nong_tra_lua', 'nong_tra_lua', 'coi_xay', 'coi_xay', 'lo_banh', 'lo_banh', 'ben_ca'], worker_count: 8 },
-      3: { buildings: ['nong_tra_lua', 'nong_tra_lua', 'nong_tra_lua', 'nong_tra_lua', 'nong_tra_lua', 'coi_xay', 'coi_xay', 'coi_xay', 'lo_banh', 'lo_banh', 'lo_banh', 'lo_banh', 'ben_ca', 'ben_ca'], worker_count: 14 },
-      4: { buildings: ['nong_tra_lua', 'nong_tra_lua', 'nong_tra_lua', 'nong_tra_lua', 'nong_tra_lua', 'nong_tra_lua', 'nong_tra_lua', 'nong_tra_lua', 'coi_xay', 'coi_xay', 'coi_xay', 'coi_xay', 'coi_xay', 'lo_banh', 'lo_banh', 'lo_banh', 'lo_banh', 'lo_banh', 'lo_banh', 'lo_banh', 'ben_ca', 'ben_ca', 'ben_ca'], worker_count: 23 },
-    };
-    return reqs[level] || reqs[1];
   }
 }
 

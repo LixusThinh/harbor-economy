@@ -247,6 +247,9 @@ export function runReplay(logPath: string, hashEvery = 1000): number {
 
 export function runSweep(seeds: number, ticks: number, botKind: string): number {
   let cap4Count = 0;
+  let grewCount = 0;
+  const peakLevels = BALANCE.city_levels.map(() => 0);
+  const finalPops: number[] = [];
   let bankruptCount = 0;
   const finalGolds: number[] = [];
   let hadViolations = false;
@@ -255,6 +258,8 @@ export function runSweep(seeds: number, ticks: number, botKind: string): number 
     let state = buildInitialState(s);
     const bot = makeBot(botKind);
     let reachedCap4 = false;
+    let peakLevel = state.city.level;
+    const startPop = state.city.population;
     let brokeTicks = 0;
 
     for (let t = 0; t < ticks; t++) {
@@ -277,6 +282,7 @@ export function runSweep(seeds: number, ticks: number, botKind: string): number 
         break;
       }
       if (!reachedCap4 && state.city.level >= 4) reachedCap4 = true;
+      peakLevel = Math.max(peakLevel, state.city.level);
     }
 
     if (state.invariantViolations.length > 0) {
@@ -289,13 +295,20 @@ export function runSweep(seeds: number, ticks: number, botKind: string): number 
     }
 
     if (reachedCap4) cap4Count++;
+    if (state.city.population > startPop) grewCount++;
+    peakLevels[peakLevel - 1]++;
+    finalPops.push(state.city.population);
     finalGolds.push(state.player.gold);
   }
 
   finalGolds.sort((a, b) => a - b);
+  finalPops.sort((a, b) => a - b);
   const medianGold = finalGolds[Math.floor(finalGolds.length / 2)];
   console.log(`# Sweep results (seeds=${seeds}, ticks=${ticks}, bot=${botKind}):`);
   console.log(`# Cap 4 reached: ${cap4Count}/${seeds} (${((cap4Count / seeds) * 100).toFixed(1)}%)`);
+  console.log(`# Grew: ${grewCount}/${seeds}`);
+  console.log(`# Highest level reached: ${peakLevels.map((n, i) => `L${i + 1}=${n}`).join(' ')}`);
+  console.log(`# Median final pop: ${finalPops[Math.floor(finalPops.length / 2)]}`);
   console.log(`# Bankrupt: ${bankruptCount}/${seeds}`);
   console.log(`# Median gold at tick ${ticks}: ${toGold(medianGold)}`);
   return hadViolations ? 1 : 0;
