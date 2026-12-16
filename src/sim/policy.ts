@@ -112,20 +112,3 @@ export class LazyBot implements Policy {
     return { type: 'WAIT' as any };
   }
 }
-
-// ---------- Oris rule-based policy ----------
-
-export class OrisPolicy implements Policy {
-  act(obs: PolicyObservation): PolicyAction {
-    // Simple market maker: if Oris stock low and player has goods, buy from player
-    for (const item of BALANCE.consumable_items) {
-      const stock = obs.orisStock[item] || 0;
-      const sRef = 2000; // default for consumables
-      if (stock < sRef * 0.5) {
-        return { type: 'BUY_FROM_PLAYER' as any, item, qty: 50 };
-      }
-    }
-    return { type: 'WAIT' as any };
-  }
-}
-
