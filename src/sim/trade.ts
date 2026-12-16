@@ -33,7 +33,8 @@ export function sellPrice(ctx: PortContext, qty: number, qCumBefore: number): Tr
 
   const slip = slippageSell(qCumBefore, qCumAfter, sRef);
   const unitPrice = ctx.display * (1 - spread) * slip;
-  const total = qty * unitPrice;
+  const total = Math.floor(cumulativeSellMg(ctx.display, sRef, qCumAfter))
+    - Math.floor(cumulativeSellMg(ctx.display, sRef, qCumBefore));
 
   return {
     item: ctx.item,
@@ -42,20 +43,26 @@ export function sellPrice(ctx: PortContext, qty: number, qCumBefore: number): Tr
     total,
     isSell: true,
     slippageFactor: slip,
-    newStock: Math.max(ctx.stock - qty, 0),
+    newStock: ctx.stock + qty,
   };
 }
 
 /** Compute buy unit price at a port. */
-export function buyPrice(ctx: PortContext, qty: number, qCumBefore: number): TradeResult {
+export function buyPrice(
+  ctx: PortContext,
+  qty: number,
+  qCumBefore: number,
+  trustModifier = 0
+): TradeResult {
   const spread = BALANCE.spread;
 
   const sRef = ctx.sRef;
   const qCumAfter = qCumBefore + qty;
 
   const slip = slippageBuy(qCumBefore, qCumAfter, sRef);
-  const unitPrice = ctx.display * (1 + spread) * slip;
-  const total = qty * unitPrice;
+  const unitPrice = ctx.display * (1 + trustModifier) * (1 + spread) * slip;
+  const total = Math.ceil(cumulativeBuyMg(ctx.display, trustModifier, sRef, qCumAfter))
+    - Math.ceil(cumulativeBuyMg(ctx.display, trustModifier, sRef, qCumBefore));
 
   return {
     item: ctx.item,
@@ -64,8 +71,23 @@ export function buyPrice(ctx: PortContext, qty: number, qCumBefore: number): Tra
     total,
     isSell: false,
     slippageFactor: slip,
-    newStock: ctx.stock + qty,
+    newStock: Math.max(ctx.stock - qty, 0),
   };
+}
+
+/** Unrounded cumulative sell value in integer-mg price units. */
+export function cumulativeSellMg(displayMg: number, sRef: number, q: number): number {
+  return displayMg * (1 - BALANCE.spread) * slippageSell(0, q, sRef) * q;
+}
+
+/** Unrounded cumulative buy value in integer-mg price units. */
+export function cumulativeBuyMg(
+  displayMg: number,
+  trustModifier: number,
+  sRef: number,
+  q: number
+): number {
+  return displayMg * (1 + trustModifier) * (1 + BALANCE.spread) * slippageBuy(0, q, sRef) * q;
 }
 
 /** Verify ordering invariance: selling Q in one chunk equals sum of chunks. */
@@ -82,6 +104,6 @@ export function orderingInvariance(
     splitTotal += r.total;
     qCum += c;
   }
-  return { whole, split: splitTotal, equal: Math.abs(whole - splitTotal) < 1e-6 };
+  return { whole, split: splitTotal, equal: whole === splitTotal };
 }
 

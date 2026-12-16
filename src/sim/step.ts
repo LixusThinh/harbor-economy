@@ -18,9 +18,10 @@
 
 import type { ExtendedState, Action, ReadonlyState, ItemId, PriceState } from './state';
 import type { BuildingDef } from './balance';
-import { BALANCE, getItem, getBuilding, getCityLevel } from './balance';
-import { GOLD_SCALE } from './money';
+import { BALANCE, getItem, getBuilding, getCityLevel, getTrustBand } from './balance';
+import { GOLD_SCALE, toMg } from './money';
 import { isValidPrice, priceTarget, smoothPrice } from './market';
+import { buyPrice, sellPrice } from './trade';
 import {
   getDemand,
   getHouseholdConsumables,
@@ -336,6 +337,11 @@ function runTrustDailyForget(ctx: StepContext): void {
   const s = ctx.state;
   const day = Math.floor(s.tick / BALANCE.day_ticks);
   if (day !== s.lastDay) {
+    const taxGoldPerPop = BALANCE.tax.resident_per_day_per_pop / GOLD_SCALE;
+    const residentTaxMg = Math.round(200 * toMg(taxGoldPerPop));
+    if (residentTaxMg > 0) {
+      ctx.ledger.faucet(s.tick, 'oris_treasury', residentTaxMg, 'resident_tax');
+    }
     for (const npc of s.npcs) {
       npc.trust = applyDailyForget(npc.trust);
     }
@@ -531,6 +537,10 @@ function applyAction(ctx: StepContext, action: Action, commandId: number): void 
       }
       break;
     }
+    case 'SELL_AT_ORIS':
+    case 'BUY_AT_ORIS':
+      applyOrisTrade(ctx, action, commandId);
+      break;
     case 'SEND_SHIP_TO_ORIS': {
       const ship = s.player.ship;
       if (ship.atHome && ship.ticksToArrival === 0) {
@@ -558,6 +568,133 @@ function applyAction(ctx: StepContext, action: Action, commandId: number): void 
     case 'REPAY_LOAN':
     case 'TAKE_LOAN':
       break;
+  }
+}
+
+function applyOrisTrade(ctx: StepContext, action: Action, commandId: number): void {
+  const s = ctx.state;
+  const ship = s.player.ship;
+  const item = action.item;
+  const requested = action.qty;
+  const isSell = action.type === 'SELL_AT_ORIS';
+  const verb = isSell ? 'SELL_AT_ORIS' : 'BUY_AT_ORIS';
+  const reject = (reason: string): void => {
+    const message = `Tu choi ${verb} o tick ${s.tick}: ${reason}`;
+    s.eventLog.push(message);
+    ctx.events.push(message);
+  };
+  if (!ship.atOris || ship.ticksToArrival !== 0) {
+    reject('tau khong o Oris');
+    return;
+  }
+  if (!item || !Number.isSafeInteger(requested) || requested! <= 0) {
+    reject('so luong khong hop le');
+    return;
+  }
+  const itemDef = getItem(item);
+  const orisInventory = s.npcs.find((npc) => npc.id === 'oris')?.inventory;
+  if (!orisInventory) {
+    reject('khong tim thay kho Oris');
+    return;
+  }
+  const sRef = itemDef.demand_baseline > 0
+    ? getDemand(item, 200) * BALANCE.day_ticks
+    : itemDef.default_sref;
+  const display = s.orisPrices[item]?.display ?? itemDef.p_base;
+  const key = isSell ? `oris:${item}` : `oris:${item}:buy`;
+  const qBefore = s.slippageWindow[key] || 0;
+  const trustNpc = s.npcs.find((npc) => npc.id === 'oris');
+  if (!trustNpc) {
+    reject('khong tim thay trust Oris');
+    return;
+  }
+  const trustModifier = isSell ? 0 : (getTrustBand(trustNpc.trust)?.price_modifier ?? 0);
+  const portContext = {
+    port: 'oris' as const,
+    item,
+    stock: orisInventory[item] || 0,
+    sRef,
+    display,
+  };
+
+  let maxQty = isSell
+    ? Math.min(
+      requested!,
+      ship.cargo[item] || 0,
+      getCityLevel(1).cap_per_good - (orisInventory[item] || 0)
+    )
+    : Math.min(
+      requested!,
+      orisInventory[item] || 0,
+      shipFreeSpace(ship)
+    );
+  const amountFor = (qty: number): number => {
+    return isSell
+      ? sellPrice(portContext, qty, qBefore).total
+      : buyPrice(portContext, qty, qBefore, trustModifier).total;
+  };
+
+  // Find the greatest fill whose complete-order cumulative price is affordable.
+  const budget = isSell ? s.city.gold : s.player.gold;
+  let low = 0;
+  let high = Math.max(0, maxQty);
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2);
+    if (amountFor(middle) <= budget) low = middle;
+    else high = middle - 1;
+  }
+  maxQty = low;
+  if (maxQty <= 0) {
+    const message = `Partial ${verb} o tick ${s.tick}: 0/${requested} ${item}`;
+    s.eventLog.push(message);
+    ctx.events.push(message);
+    return;
+  }
+
+  const amountMg = amountFor(maxQty);
+  ctx.ledger.transferItem(
+    s.tick,
+    item,
+    isSell ? 'ship' : 'oris',
+    isSell ? 'oris' : 'ship',
+    maxQty
+  );
+  ctx.ledger.internalTransfer(
+    s.tick,
+    isSell ? 'oris_treasury' : 'player',
+    isSell ? 'player' : 'oris_treasury',
+    amountMg,
+    isSell ? 'port_sale' : 'port_buy',
+    commandId,
+    item
+  );
+  s.slippageWindow[key] = qBefore + maxQty;
+  if (isSell) s.player.portSaleRevenue += amountMg;
+  else s.player.portBuySpend += amountMg;
+
+  const dumping = isSell && (qBefore + maxQty) / Math.max(sRef, 1) > 1;
+  if (dumping) s.city.dumpCount += 1;
+  const rawDelta = dumping
+    ? -(BALANCE.trust.sell_dump_penalty_per_event
+      + Math.floor(amountMg / (500 * GOLD_SCALE))
+      * BALANCE.trust.sell_dump_penalty_per_500_gold)
+    : Math.floor(amountMg / (100 * GOLD_SCALE)) * BALANCE.trust.trade_gain_per_100_gold;
+  const dayChange = s.trustDayChange.oris || 0;
+  const result = applyTrustChange('oris', trustNpc.trust, rawDelta, dayChange);
+  trustNpc.trust = result.newTrust;
+  trustNpc.lastInteractionTick = s.tick;
+  s.trustDayChange.oris = dayChange + Math.abs(result.delta);
+  if (result.delta !== 0) {
+    const reason = dumping ? 'dumping' : 'trade';
+    const message = `Trust oris: cmd=${commandId} tick=${s.tick} delta=${result.delta} ${result.oldTrust}->${result.newTrust} (${reason})`;
+    s.eventLog.push(message);
+    ctx.events.push(message);
+  }
+
+  if (maxQty < requested!) {
+    const message = `Partial ${verb} o tick ${s.tick}: ${maxQty}/${requested} ${item}`;
+    s.eventLog.push(message);
+    ctx.events.push(message);
   }
 }
 
