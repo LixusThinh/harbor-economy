@@ -500,6 +500,12 @@ function applyAction(ctx: StepContext, action: Action, commandId: number): void 
       break;
     }
     case 'LOAD_SHIP': {
+      if (!s.player.ship.atHome || s.player.ship.ticksToArrival !== 0) {
+        const msg = `Tu choi LOAD_SHIP o tick ${s.tick}: tau khong o cang nha`;
+        s.eventLog.push(msg);
+        events.push(msg);
+        break;
+      }
       const item = action.item!;
       const qty = action.qty!;
       if ((s.player.inventory[item] || 0) >= qty && shipFreeSpace(s.player.ship) >= qty) {
@@ -508,6 +514,12 @@ function applyAction(ctx: StepContext, action: Action, commandId: number): void 
       break;
     }
     case 'UNLOAD_SHIP': {
+      if (!s.player.ship.atHome || s.player.ship.ticksToArrival !== 0) {
+        const msg = `Tu choi UNLOAD_SHIP o tick ${s.tick}: tau khong o cang nha`;
+        s.eventLog.push(msg);
+        events.push(msg);
+        break;
+      }
       const cap = getCityLevel(s.city.level).cap_per_good;
       for (const [item, qty] of Object.entries(s.player.ship.cargo) as [ItemId, number][]) {
         if (qty <= 0) continue;
