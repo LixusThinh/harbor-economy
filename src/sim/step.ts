@@ -188,7 +188,9 @@ function runShipping(ctx: StepContext): void {
   if (ship.ticksToArrival > 0) {
     ship.ticksToArrival -= 1;
     if (ship.ticksToArrival === 0) {
-      if (ship.atHome) {
+      // x is still the departure dock while in transit: 0 means outbound to Oris.
+      // (atHome/atOris are both false at sea, so they cannot say the direction.)
+      if (ship.x === 0) {
         ship.atHome = false;
         ship.atOris = true;
         ship.x = BALANCE.ship.port_distance_ticks;
