@@ -5,9 +5,9 @@
 // TICK ORDER (chốt, ghi trong docs/DECISIONS.md):
 //  1. Reset a new slippage window, then receive player/NPC actions
 //  2. Production (all buildings)
-//  3. Ship movement / port arrival (route load/unload: placeholder, T5)
+//  3. Ship movement / port arrival
 //  4. Wages + consumption + faucet (economic step)
-//  5. Market maker (placeholder, T5) + cập nhật giá P_display
+//  5. Oris market maker + cập nhật giá P_display
 //  6. Bộ đếm dân / tăng cấp
 //  7. "Quên" trust khi qua ngày
 //  8. Metrics + invariant (T2)
@@ -31,6 +31,11 @@ import {
 import { applyTrustChange, applyDailyForget } from './trust';
 import { Ledger } from './ledger';
 import { checkInvariants, snapshotBalances } from './invariants';
+import { MARKET_MAKER_MAX_TREASURY_SPEND_PER_TICK } from './config';
+import {
+  buildOrisObservation,
+  getOrisPolicy,
+} from './npc/oris';
 
 export interface StepResult {
   state: ExtendedState;
@@ -50,6 +55,7 @@ export interface StepContext {
   scratch: {
     /** Raw input before JSON cloning can coerce a corrupt nonfinite price to null. */
     previousPrices: Readonly<Record<ItemId, PriceState>>;
+    previousOrisPrices: Readonly<Record<ItemId, PriceState>>;
     /** Set by step 4 (consumption), read by step 6 (population counters). */
     satisfied: boolean;
   };
@@ -89,7 +95,11 @@ export function step(
     actions,
     ledger,
     events,
-    scratch: { satisfied: true, previousPrices: state.prices },
+    scratch: {
+      satisfied: true,
+      previousPrices: state.prices,
+      previousOrisPrices: state.orisPrices,
+    },
   };
 
   for (const runStep of steps) {
@@ -230,6 +240,14 @@ function runConsumptionAndFaucet(ctx: StepContext): void {
     }
   }
 
+  const orisInventory = s.npcs.find((npc) => npc.id === 'oris')!.inventory;
+  const orisBread = orisInventory.banh_mi || 0;
+  const orisBreadDemand = getDemand('banh_mi', 200);
+  if (orisBread >= orisBreadDemand) {
+    const demandTenths = Math.round(getItem('banh_mi').demand_baseline * 10);
+    ctx.ledger.consumeStream(s.tick, 'oris', 'banh_mi', demandTenths, 200, 'consumption');
+  }
+
   // Step 6 needs this tick's satisfaction.
   ctx.scratch.satisfied = satisfied;
 }
@@ -268,10 +286,11 @@ function payWages(ctx: StepContext): void {
 }
 
 // ================================================================
-// STEP 5: Market maker (placeholder, T5) + Cập nhật giá P_display
+// STEP 5: Oris market maker + Cập nhật giá P_display
 // ================================================================
 function runMarketMakerAndPrices(ctx: StepContext): void {
   const s = ctx.state;
+  runOrisMarketMaker(ctx);
 
   for (const item of BALANCE.items) {
     const itemId = item.id;
@@ -297,6 +316,64 @@ function runMarketMakerAndPrices(ctx: StepContext): void {
     // The invariant reports corrupt raw input. Keep the computed display usable.
     const previous = isValidPrice(existing.display) ? existing.display : item.p_base;
     existing.display = smoothPrice(previous, target);
+
+    const orisSRef = item.demand_baseline > 0
+      ? getDemand(itemId, 200) * BALANCE.day_ticks
+      : item.default_sref;
+    const orisStock = s.npcs.find((npc) => npc.id === 'oris')!.inventory[itemId] || 0;
+    const orisTarget = priceTarget(item.p_base, orisStock, orisSRef);
+    let orisExisting = s.orisPrices[itemId];
+    if (!orisExisting) {
+      orisExisting = { item: itemId, stock: orisStock, sRef: orisSRef, display: item.p_base };
+      s.orisPrices[itemId] = orisExisting;
+    }
+    orisExisting.stock = orisStock;
+    orisExisting.sRef = orisSRef;
+    const previousOris = isValidPrice(orisExisting.display) ? orisExisting.display : item.p_base;
+    orisExisting.display = smoothPrice(previousOris, orisTarget);
+  }
+}
+
+function runOrisMarketMaker(ctx: StepContext): void {
+  const s = ctx.state;
+  const obs = buildOrisObservation(s);
+  const action = getOrisPolicy().act(obs);
+  if (action.type === 'wait') return;
+  const itemId = action.item;
+  const requested = action.qty;
+  if ((action.type !== 'market_maker_buy' && action.type !== 'market_maker_sell') ||
+      !itemId || !Number.isSafeInteger(requested) || requested! <= 0 ||
+      !BALANCE.consumable_items.includes(itemId)) {
+    ctx.events.push(`Tu choi market maker action khong hop le o tick ${s.tick}`);
+    return;
+  }
+  const requestedQty = requested as number;
+  const ship = s.player.ship;
+  if (!ship.atOris || ship.ticksToArrival !== 0) return;
+  const orisInventory = s.npcs.find((npc) => npc.id === 'oris')!.inventory;
+
+  const pMin = BALANCE.m_min * getItem(itemId).p_base;
+  const pMax = BALANCE.m_max * getItem(itemId).p_base;
+  if (action.type === 'market_maker_buy') {
+    const capFree = getCityLevel(1).cap_per_good - (orisInventory[itemId] || 0);
+    const affordable = pMin > 0
+      ? Math.floor((s.city.gold * MARKET_MAKER_MAX_TREASURY_SPEND_PER_TICK) / pMin)
+      : 0;
+    const qty = Math.min(requestedQty, ship.cargo[itemId] || 0, capFree, affordable);
+    if (qty <= 0) return;
+    const amount = Math.round(qty * pMin);
+    if (amount <= 0 || amount > s.city.gold) return;
+    ctx.ledger.transferItem(s.tick, itemId, 'ship', 'oris', qty);
+    ctx.ledger.internalTransfer(s.tick, 'oris_treasury', 'player', amount, 'market_maker_buy', undefined, itemId);
+  } else {
+    const shipFree = shipFreeSpace(ship);
+    const affordable = pMax > 0 ? Math.floor(s.player.gold / pMax) : 0;
+    const qty = Math.min(requestedQty, orisInventory[itemId] || 0, shipFree, affordable);
+    if (qty <= 0) return;
+    const amount = Math.round(qty * pMax);
+    if (amount <= 0 || amount > s.player.gold) return;
+    ctx.ledger.transferItem(s.tick, itemId, 'oris', 'ship', qty);
+    ctx.ledger.internalTransfer(s.tick, 'player', 'oris_treasury', amount, 'market_maker_sell', undefined, itemId);
   }
 }
 
@@ -343,7 +420,16 @@ function runTrustDailyForget(ctx: StepContext): void {
       ctx.ledger.faucet(s.tick, 'oris_treasury', residentTaxMg, 'resident_tax');
     }
     for (const npc of s.npcs) {
-      npc.trust = applyDailyForget(npc.trust);
+      if (s.tick - npc.lastInteractionTick >=
+          BALANCE.trust.decay_if_no_interaction_days * BALANCE.day_ticks) {
+        const oldTrust = npc.trust;
+        npc.trust = applyDailyForget(npc.trust);
+        if (npc.trust !== oldTrust) {
+          const message = `Trust ${npc.id}: tick=${s.tick} ${oldTrust}->${npc.trust} (daily_forget)`;
+          s.eventLog.push(message);
+          ctx.events.push(message);
+        }
+      }
     }
     s.lastDay = day;
     s.trustDayChange = {} as Record<string, number>;
@@ -378,6 +464,8 @@ function runMetricsAndInvariants(ctx: StepContext): void {
     playerWorkerCount: s.player.workerCount,
     prices: s.prices,
     previousPrices: ctx.scratch.previousPrices,
+    orisPrices: s.orisPrices,
+    previousOrisPrices: ctx.scratch.previousOrisPrices,
   });
   if (violations.length > 0) {
     for (const v of violations) s.invariantViolations.push(v);

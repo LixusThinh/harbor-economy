@@ -22,4 +22,17 @@ describe('price bounds invariant', () => {
     expect(run(BALANCE.m_min - 0.01)).toContain('price_out_of_bounds');
     expect(run(BALANCE.m_max + 0.01)).toContain('price_out_of_bounds');
   });
+
+  it('checks Oris display prices against the same strict bounds', () => {
+    const first = step(newExtendedState(43), []).state;
+    const inject: StepFn = ({ state }) => {
+      state.orisPrices.banh_mi.display = getItem('banh_mi').p_base * (BALANCE.m_max + 0.01);
+    };
+    const steps = [...DEFAULT_STEPS.slice(0, -1), inject, DEFAULT_STEPS[DEFAULT_STEPS.length - 1]];
+    const result = step(first, [], steps).state;
+    expect(result.invariantViolations).toContainEqual(expect.objectContaining({
+      entity: 'oris:banh_mi',
+      invariant: 'price_out_of_bounds',
+    }));
+  });
 });

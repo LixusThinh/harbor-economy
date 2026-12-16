@@ -1,14 +1,17 @@
 // tests/price-table.test.ts
 // Price table: m(ratio_max) = m_min, monotonic decreasing.
-import { describe, it, expect, vi } from 'vitest';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import * as market from '@/sim/market.js';
 import { runSweep } from '../src/cli/run';
 import { BALANCE } from '@/sim/balance.js';
 import { snapshotBalances } from '@/sim/invariants.js';
 import { newExtendedState } from '@/sim/state.js';
 import { DEFAULT_STEPS, step, type StepFn } from '@/sim/step.js';
+import { resetOrisPolicy, setOrisPolicy } from '@/sim/npc/oris.js';
 
 const { mFromRatio } = market;
+beforeEach(() => setOrisPolicy({ act: () => ({ type: 'wait' }) }));
+afterEach(() => resetOrisPolicy());
 
 describe('price table', () => {
   it('m(ratio_max) == m_min', () => {
