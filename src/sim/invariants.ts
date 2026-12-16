@@ -12,6 +12,7 @@ import type {
   InvariantViolation,
   ItemId,
   ItemLedgerEntry,
+  NPCId,
   PopulationChangeRecord,
   PriceState,
 } from './state';
@@ -33,12 +34,15 @@ export interface InvariantCheckInput {
   playerWorkerCount: number;
   prices?: Readonly<Record<ItemId, PriceState>>;
   previousPrices?: Readonly<Record<ItemId, PriceState>>;
+  orisPrices?: Readonly<Record<ItemId, PriceState>>;
+  previousOrisPrices?: Readonly<Record<ItemId, PriceState>>;
 }
 
 /** Snapshot the conserved balances of a state (gold + items per account). */
 export function snapshotBalances(s: {
   tick: number;
   player: { gold: number; inventory: Record<ItemId, number>; ship: { cargo: Record<ItemId, number> } };
+  npcs: { id: NPCId; inventory: Record<ItemId, number> }[];
   city: {
     gold: number;
     population: number;
@@ -52,6 +56,7 @@ export function snapshotBalances(s: {
     items: {
       player: { ...s.player.inventory } as Record<ItemId, number>,
       ship: { ...s.player.ship.cargo } as Record<ItemId, number>,
+      oris: { ...s.npcs.find((npc) => npc.id === 'oris')!.inventory } as Record<ItemId, number>,
     },
     population: s.city.population,
     level: s.city.level,
@@ -83,6 +88,8 @@ export function checkInvariants(input: InvariantCheckInput): InvariantViolation[
   checkPopulationInvariant(input, report);
   checkPrices(input.previousPrices, 'incoming', report);
   checkPrices(input.prices, 'current', report);
+  checkPrices(input.previousOrisPrices, 'incoming', report, 'oris');
+  checkPrices(input.orisPrices, 'current', report, 'oris');
 
   return violations;
 }
@@ -92,19 +99,19 @@ type Reporter = (invariant: string, entity: string, message: string) => void;
 function checkPrices(
   prices: InvariantCheckInput['prices'],
   phase: 'incoming' | 'current',
-  report: Reporter
+  report: Reporter,
+  port: 'home' | 'oris' = 'home'
 ): void {
   if (!prices) return;
   for (const item of BALANCE.items) {
     const entry = prices[item.id];
     if (entry && !isValidPrice(entry.display)) {
-      report('invalid_price', `home:${item.id}`, `${phase} display price ${String(entry.display)} must be finite and nonnegative`);
+      report('invalid_price', `${port}:${item.id}`, `${phase} display price ${String(entry.display)} must be finite and nonnegative`);
     } else if (
       entry &&
-      // 1 mg of slack absorbs floating-point drift from smoothing.
-      (entry.display < BALANCE.m_min * item.p_base - 1 || entry.display > BALANCE.m_max * item.p_base + 1)
+      (entry.display < BALANCE.m_min * item.p_base || entry.display > BALANCE.m_max * item.p_base)
     ) {
-      report('price_out_of_bounds', `home:${item.id}`, `${phase} display price ${entry.display} is outside [m_min, m_max] x p_base`);
+      report('price_out_of_bounds', `${port}:${item.id}`, `${phase} display price ${entry.display} is outside [m_min, m_max] x p_base`);
     }
   }
 }
@@ -120,21 +127,30 @@ function checkNegativeInventory(input: InvariantCheckInput, report: Reporter): v
       report('negative_inventory', `ship:${item}`, `ship has ${qty} ${item}`);
     }
   }
+  for (const [item, qty] of Object.entries(input.end.items.oris ?? {}) as [ItemId, number][]) {
+    if (qty < 0) {
+      report('negative_inventory', `oris:${item}`, `Oris has ${qty} ${item}`);
+    }
+  }
 }
 
 function checkItemConservation(input: InvariantCheckInput, report: Reporter): void {
   const items = new Set<ItemId>();
   for (const key of Object.keys(input.start.items.player)) items.add(key as ItemId);
   for (const key of Object.keys(input.start.items.ship)) items.add(key as ItemId);
+  for (const key of Object.keys(input.start.items.oris ?? {})) items.add(key as ItemId);
   for (const key of Object.keys(input.end.items.player)) items.add(key as ItemId);
   for (const key of Object.keys(input.end.items.ship)) items.add(key as ItemId);
+  for (const key of Object.keys(input.end.items.oris ?? {})) items.add(key as ItemId);
   for (const e of input.itemEntries) items.add(e.item);
 
   for (const item of items) {
     const startTotal =
       (input.start.items.player[item] || 0) + (input.start.items.ship[item] || 0);
+    const fullStartTotal = startTotal + (input.start.items.oris?.[item] || 0);
     const endTotal =
       (input.end.items.player[item] || 0) + (input.end.items.ship[item] || 0);
+    const fullEndTotal = endTotal + (input.end.items.oris?.[item] || 0);
     let created = 0; // world -> account
     let destroyed = 0; // account -> void
     for (const e of input.itemEntries) {
@@ -143,12 +159,12 @@ function checkItemConservation(input: InvariantCheckInput, report: Reporter): vo
       if (e.to === 'void') destroyed += e.qty;
       // real->real transfers cancel globally; they are excluded by construction.
     }
-    const expected = startTotal + created - destroyed;
-    if (endTotal !== expected) {
+    const expected = fullStartTotal + created - destroyed;
+    if (fullEndTotal !== expected) {
       report(
         'item_conservation',
         item,
-        `end ${endTotal} != start ${startTotal} + created ${created} - destroyed ${destroyed} (=${expected})`
+        `end ${fullEndTotal} != start ${fullStartTotal} + created ${created} - destroyed ${destroyed} (=${expected})`
       );
     }
   }
@@ -273,8 +289,12 @@ function checkCapacity(input: InvariantCheckInput, report: Reporter): void {
       );
     }
   }
-  // Oris cap: Oris stock is not tracked in this slice (R6 static city), so only
-  // player and ship caps are checked here.
+  const orisCap = getCityLevel(1).cap_per_good;
+  for (const [item, qty] of Object.entries(input.end.items.oris ?? {}) as [ItemId, number][]) {
+    if (qty > orisCap) {
+      report('capacity_exceeded', `oris:${item}`, `Oris has ${qty} ${item} > level-1 cap ${orisCap}`);
+    }
+  }
   const shipTotal = Object.values(input.end.items.ship).reduce((a, b) => a + b, 0);
   if (shipTotal > input.shipCapacity) {
     report('capacity_exceeded', 'ship', `ship cargo ${shipTotal} > capacity ${input.shipCapacity}`);

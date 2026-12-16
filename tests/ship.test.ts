@@ -6,7 +6,6 @@ import { newExtendedState } from '@/sim/state.js';
 import { step } from '@/sim/step.js';
 import { snapshotBalances } from '@/sim/invariants.js';
 import { getCityLevel } from '@/sim/balance.js';
-import { getOrisPolicy, setOrisPolicy } from '@/sim/npc/oris.js';
 
 describe('ship unload', () => {
   it('rejects loading and unloading away from home, including while in transit', () => {
@@ -42,10 +41,7 @@ describe('ship unload', () => {
     state.player.inventory['ca'] = cap - 5; // only 5 free below cap
     state.invariantCheckpoint = snapshotBalances(state);
 
-    const previousPolicy = getOrisPolicy();
-    setOrisPolicy({ act: () => ({ type: 'wait' }) });
     const result = step(state, [{ type: 'UNLOAD_SHIP' }]);
-    setOrisPolicy(previousPolicy);
     const s = result.state;
 
     expect(s.player.inventory['ca']).toBe(cap); // moved exactly 5

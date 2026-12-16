@@ -6,7 +6,7 @@ import { checkInvariants, snapshotBalances, type InvariantCheckInput } from '@/s
 import { newExtendedState } from '@/sim/state.js';
 import { step, DEFAULT_STEPS } from '@/sim/step.js';
 import type { ItemId } from '@/sim/state.js';
-import { BALANCE } from '@/sim/balance.js';
+import { BALANCE, getCityLevel } from '@/sim/balance.js';
 
 function itemStock(...pairs: [ItemId, number][]): Record<ItemId, number> {
   const out = {} as Record<ItemId, number>;
@@ -20,14 +20,14 @@ function baseInput(overrides: Partial<InvariantCheckInput> = {}): InvariantCheck
     tick: 10,
     start: {
       gold: { player: 1000, oris_treasury: 5000 },
-      items: { player: itemStock(['banh_mi', 10]), ship: itemStock() },
+      items: { player: itemStock(['banh_mi', 10]), ship: itemStock(), oris: itemStock() },
       population: 200,
       level: 1,
       populationChangesCount: 0,
     },
     end: {
       gold: { player: 1000, oris_treasury: 5000 },
-      items: { player: itemStock(['banh_mi', 10]), ship: itemStock() },
+      items: { player: itemStock(['banh_mi', 10]), ship: itemStock(), oris: itemStock() },
       population: 200,
       level: 1,
       populationChangesCount: 0,
@@ -87,7 +87,7 @@ describe('invariant checker', () => {
     const input = baseInput({
       end: {
         gold: { player: 1000, oris_treasury: 5000 },
-        items: { player: itemStock(['banh_mi', -1]), ship: itemStock() },
+        items: { player: itemStock(['banh_mi', -1]), ship: itemStock(), oris: itemStock() },
       },
     });
     const violations = checkInvariants(input);
@@ -104,7 +104,7 @@ describe('invariant checker', () => {
       end: {
         gold: { player: 1000, oris_treasury: 5000 },
         // player correctly lost 5, but ship gained 10 (doubled).
-        items: { player: itemStock(['banh_mi', 5]), ship: itemStock(['banh_mi', 10]) },
+        items: { player: itemStock(['banh_mi', 5]), ship: itemStock(['banh_mi', 10]), oris: itemStock() },
       },
     });
     expect(invariants(input)).toContain('item_conservation');
@@ -120,7 +120,7 @@ describe('invariant checker', () => {
       ],
       end: {
         gold: { player: 1200, oris_treasury: 5000 },
-        items: { player: itemStock(['banh_mi', 10]), ship: itemStock() },
+        items: { player: itemStock(['banh_mi', 10]), ship: itemStock(), oris: itemStock() },
       },
     });
     expect(invariants(input)).toContain('duplicate_transaction');
@@ -130,13 +130,33 @@ describe('invariant checker', () => {
     const input = baseInput({
       end: {
         gold: { player: 1000, oris_treasury: 5000 },
-        items: { player: itemStock(['banh_mi', 6000]), ship: itemStock() },
+        items: { player: itemStock(['banh_mi', 6000]), ship: itemStock(), oris: itemStock() },
       },
     });
     const violations = checkInvariants(input);
     expect(invariants(input)).toContain('capacity_exceeded');
     const v = violations.find((x) => x.invariant === 'capacity_exceeded')!;
     expect(v.entity).toBe('player:banh_mi');
+  });
+
+  it('checks Oris inventory for negative stock and the fixed level-1 cap', () => {
+    const base = baseInput();
+    const overCap = {
+      ...base,
+      end: {
+        ...base.end,
+        items: { ...base.end.items, oris: itemStock(['banh_mi', getCityLevel(1).cap_per_good + 1]) },
+      },
+    };
+    expect(invariants(overCap)).toContain('capacity_exceeded');
+    const negative = {
+      ...base,
+      end: {
+        ...base.end,
+        items: { ...base.end.items, oris: itemStock(['banh_mi', -1]) },
+      },
+    };
+    expect(invariants(negative)).toContain('negative_inventory');
   });
 
   it('uses the checkpoint level cap when a population decline lowers the current cap', () => {
@@ -148,7 +168,7 @@ describe('invariant checker', () => {
         ...base.end,
         level: 1,
         population: 200,
-        items: { player: itemStock(['banh_mi', 6000]), ship: itemStock() },
+        items: { player: itemStock(['banh_mi', 6000]), ship: itemStock(), oris: itemStock() },
       },
     };
     expect(invariants(input)).not.toContain('capacity_exceeded');
@@ -175,7 +195,7 @@ describe('invariant checker', () => {
     const input = baseInput({
       end: {
         gold: { player: 1000, oris_treasury: 5000 },
-        items: { player: itemStock(), ship: itemStock(['ca', 60]) },
+        items: { player: itemStock(), ship: itemStock(['ca', 60]), oris: itemStock() },
       },
     });
     const violations = checkInvariants(input);
@@ -188,7 +208,7 @@ describe('invariant checker', () => {
     const input = baseInput({
       end: {
         gold: { player: 1500, oris_treasury: 5000 },
-        items: { player: itemStock(['banh_mi', 10]), ship: itemStock() },
+        items: { player: itemStock(['banh_mi', 10]), ship: itemStock(), oris: itemStock() },
       },
     });
     expect(invariants(input)).toContain('gold_conservation');
@@ -200,7 +220,7 @@ describe('invariant checker', () => {
     const input = baseInput({
       start: {
         gold: { player: 1000, oris_treasury: 5000 },
-        items: { player: itemStock(['bot_mi', 10], ['banh_mi', 10]), ship: itemStock() },
+        items: { player: itemStock(['bot_mi', 10], ['banh_mi', 10]), ship: itemStock(), oris: itemStock() },
         population: 200,
         level: 1,
         populationChangesCount: 0,
@@ -211,7 +231,7 @@ describe('invariant checker', () => {
       ],
       end: {
         gold: { player: 1000, oris_treasury: 5000 },
-        items: { player: itemStock(['bot_mi', 9], ['banh_mi', 13]), ship: itemStock() },
+        items: { player: itemStock(['bot_mi', 9], ['banh_mi', 13]), ship: itemStock(), oris: itemStock() },
       },
     });
     expect(invariants(input)).toContain('transform_balance');
@@ -227,7 +247,7 @@ describe('invariant checker', () => {
       ],
       end: {
         gold: { player: 1200, oris_treasury: 5000 },
-        items: { player: itemStock(['banh_mi', 10]), ship: itemStock() },
+        items: { player: itemStock(['banh_mi', 10]), ship: itemStock(), oris: itemStock() },
       },
     });
     const violations = checkInvariants(input);
