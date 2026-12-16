@@ -294,6 +294,29 @@ describe('T5 Oris correctness regressions', () => {
     expect(result.state.invariantViolations).toEqual([]);
   });
 
+  it('transfers a gift at max trust without emitting a zero-delta trust event', () => {
+    const state = atOris();
+    state.player.inventory.go = 1;
+    getOris(state).trust = BALANCE.trust.max;
+    const orisGoBefore = getOris(state).inventory.go;
+    state.invariantCheckpoint = snapshotBalances(state);
+
+    const result = captureStep(state, [
+      { id: 322, type: 'GIFT', npcId: 'oris', item: 'go', qty: 1 },
+    ]);
+
+    expect(result.state.player.inventory.go || 0).toBe(0);
+    expect(getOris(result.state).inventory.go).toBe(orisGoBefore + 1);
+    expect(result.items.filter((entry) => entry.from === 'player' && entry.to === 'oris'))
+      .toEqual([expect.objectContaining({ item: 'go', qty: 1, reason: 'transfer' })]);
+    expect(result.events.some((event) => event.startsWith('Gift oris: cmd=322 tick=1')))
+      .toBe(true);
+    expect(result.events.some((event) => event.startsWith('Trust oris:'))).toBe(false);
+    expect(getOris(result.state).trust).toBe(BALANCE.trust.max);
+    expect(result.state.trustDayChange.oris).toBe(0);
+    expect(result.state.invariantViolations).toEqual([]);
+  });
+
   it('replays queued and direct T5 commands with identical full-state hashes and no invariant violations', () => {
     const initial = atOris();
     initial.player.inventory.go = 2;

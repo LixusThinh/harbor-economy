@@ -698,9 +698,13 @@ function applyGift(ctx: StepContext, action: Action, commandId: number): void {
   s.giftedNpcDay[npc.id] = gameDay;
 
   const giftMessage = `Gift ${npc.id}: cmd=${commandId} tick=${s.tick} item=${item} qty=${qty}`;
-  const trustMessage = `Trust ${npc.id}: cmd=${commandId} tick=${s.tick} delta=${result.delta} ${result.oldTrust}->${result.newTrust} (gift)`;
-  s.eventLog.push(giftMessage, trustMessage);
-  ctx.events.push(giftMessage, trustMessage);
+  s.eventLog.push(giftMessage);
+  ctx.events.push(giftMessage);
+  if (result.delta !== 0) {
+    const trustMessage = `Trust ${npc.id}: cmd=${commandId} tick=${s.tick} delta=${result.delta} ${result.oldTrust}->${result.newTrust} (gift)`;
+    s.eventLog.push(trustMessage);
+    ctx.events.push(trustMessage);
+  }
 }
 
 function applyOrisTrade(ctx: StepContext, action: Action, commandId: number): void {
