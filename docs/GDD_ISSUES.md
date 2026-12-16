@@ -176,3 +176,35 @@ Entry format:
 - Affected test/assertion (if any): none; new `tests/bankruptcy.test.ts`.
 - Interim ruling used in code: A tick is broke when gold is below one worker's wage per tick. `lose_conditions.bankrupt_ticks` consecutive broke ticks end the sweep run as bankrupt.
 - Status: OPEN
+
+## 2026-12-16 T5 - Integer-mg rounding for cumulative trades
+- GDD section: §3.3: `**Tính chất tích phân:** nếu chia một lệnh bán lớn thành nhiều lệnh nhỏ, tổng tiền nhận bằng lệnh bán một cục (tích phân là cộng dồn). **Chia lệnh không được rẻ hơn bán cục.**`
+- Problem: The GDD requires exact cumulative order invariance but does not define how fractional milli-gold is rounded between orders.
+- Evidence: T5 regression `tests/oris-trade.test.ts` compares whole and split sells/buys within one tick exactly; GDD v0.5 does not specify how fractional milli-gold is assigned to individual orders.
+- Affected test/assertion (if any): `tests/slippage.test.ts` sell whole/split used `toBeCloseTo(..., 0)`; changed to exact `toBe` under the requested integer-mg rule.
+- Interim ruling used in code: At fixed `P_display`, cumulative sell proceeds are `floor(F_sell(Q+q))-floor(F_sell(Q))`; cumulative buy cost is `ceil(F_buy(Q+q))-ceil(F_buy(Q))`. Sell and buy use separate per-port/item window counters (`oris:<item>` and `oris:<item>:buy`) so each side's volume is tracked independently.
+- Status: OPEN
+
+## 2026-12-16 T5 - Oris treasury spend fraction
+- GDD section: §4.5: `Ngân sách của Oris: ngân khố thành phố (100,000 vàng khởi đầu), được nạp lại từ thuế dân cư mỗi ngày game.`
+- Problem: The GDD sets the treasury source but does not bound how much the market maker may spend in one tick.
+- Evidence: T5 requires deterministic market-maker sizing and explicitly specifies a maximum fraction.
+- Affected test/assertion (if any): none.
+- Interim ruling used in code: `MARKET_MAKER_MAX_TREASURY_SPEND_PER_TICK = 0.1`; default buy-policy actions may use at most 10% of current treasury per tick. The validator independently clamps against available treasury.
+- Status: OPEN
+
+## 2026-12-16 T5 - Ship profitability cargo threshold and Oris sale action
+- GDD section: §6: `**Kết luận:** chuyến tàu khứ hồi 600 ticks tại giá gốc có lãi ≥ 20% với tải 50, sau khi tính phí giữ tàu và chi phí sản xuất.`; §3.3: `**Bán cho cảng:**`; §1: `11–14 | Bán hàng, xem giá & trust, nhận hợp đồng đầu tiên từ Oris.`
+- Problem: The GDD gives a 50-unit profitable cargo example but does not define the bot's minimum profitable load.
+- Evidence: T5 replaces the hardcoded 40-unit bot threshold with a named fraction of configured ship capacity.
+- Affected test/assertion (if any): `tests/bot-ship.test.ts` previously expected `SEND_SHIP_HOME` immediately at Oris with cargo; changed to require a `SELL_AT_ORIS` action first per the new trade command flow.
+- Interim ruling used in code: Bot minimum cargo is `floor(BALANCE.ship.capacity * SHIP_MIN_CARGO_RATIO)` with `SHIP_MIN_CARGO_RATIO = 0.8`; the existing round-trip bread reserve is unchanged.
+- Status: OPEN
+
+## 2026-12-16 T5 correction - Market maker uses Oris stock with mean-reverting direction
+- GDD section: §4.5: `nếu S[c][g] > 2 × S_ref[c][g]:   Oris mua vào ở P_min (giá sàn)` and `nếu S[c][g] < 0.5 × S_ref[c][g]: Oris bán ra ở P_max (giá trần)`; §R6 interim ruling defines Oris stock and its market-maker inventory cap.
+- Problem: The literal §4.5 buy/sell directions only make economic sense if `S` is the player's home stock. Under the T5 privacy ruling the Oris policy observes only Oris stock, so those directions would buy when Oris is already glutted and sell when it is scarce.
+- Evidence: T5 correction, 2026-12-16: policy observation must not expose player inventory; the market maker now monitors `npcs[oris].inventory`.
+- Affected test/assertion (if any): `tests/oris-market-maker.test.ts`: old observation `obs.homeStock.banh_mi` and assertions `expect(result.state.player.inventory.banh_mi).toBeLessThan(100)`, `expect(result.state.city.inventory.banh_mi).toBeGreaterThan(200)`, and `expect(result.state.city.inventory.banh_mi).toBe(2)` (market-maker trades home/player inventory) -> new privacy assertion omitting private fields and assertions for Oris stock / ship-cargo transfers in the mean-reverting directions; `tests/oris-trade.test.ts`: Oris cap assertion source `city.inventory` -> `npcs[oris].inventory`.
+- Interim ruling used in code: Under the observation-privacy ruling, buy from docked ship cargo when Oris stock is below `0.5 × S_ref_oris`, and sell Oris stock to docked ship space when it is above `2 × S_ref_oris`. All fills are clamped by the sim validator.
+- Status: OPEN
