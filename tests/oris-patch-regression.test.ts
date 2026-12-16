@@ -86,9 +86,16 @@ describe('T5-P1 Oris market maker and trust regressions', () => {
       state.player.ship.atOris = true;
       state.player.ship.x = BALANCE.ship.port_distance_ticks;
       state.player.ship.ticksToArrival = 0;
-      state.player.ship.cargo.banh_mi = 50;
+      const partialCargo = Math.floor(BALANCE.ship.capacity / 2);
+      state.player.ship.cargo.banh_mi = partialCargo;
       // Oris starts at 200 banh_mi < 0.5 * sRef (360)
       state.invariantCheckpoint = snapshotBalances(state);
+
+      expect(partialCargo).toBeGreaterThan(0);
+      expect(partialCargo).toBeLessThan(state.player.ship.capacity);
+      expect(state.player.gold).toBeGreaterThanOrEqual(
+        BALANCE.m_max * getItem('banh_mi').p_base * (state.player.ship.capacity - partialCargo)
+      );
 
       const initialCargo = { ...state.player.ship.cargo };
       const initialPlayerGold = state.player.gold;
@@ -125,35 +132,36 @@ describe('T5-P1 Oris market maker and trust regressions', () => {
           );
         }
 
-        const forbiddenGold = res.goldEntries.filter(
-          (e) =>
-            e.reason === 'market_maker_buy' ||
-            e.reason === 'market_maker_sell' ||
-            e.reason === 'port_sale' ||
-            e.reason === 'port_buy' ||
-            e.reason === 'port_purchase' ||
-            e.from === 'player' ||
-            e.to === 'player'
+        const unexpectedGold = res.goldEntries.filter(
+          (e) => !(e.reason === 'resident_tax' && e.to === 'oris_treasury')
         );
-        expect(forbiddenGold).toEqual([]);
+        expect(unexpectedGold).toEqual([]);
 
-        const forbiddenItems = res.itemEntries.filter(
-          (e) => e.from === 'ship' || e.to === 'ship' || e.reason === 'transfer'
+        const unexpectedItems = res.itemEntries.filter(
+          (e) => !(e.from === 'oris' && e.to === 'void' && e.reason === 'consumption')
         );
-        expect(forbiddenItems).toEqual([]);
+        expect(unexpectedItems).toEqual([]);
       }
     });
 
-    it('keeps empty docked ship and player gold untouched for >= 50 ticks when Oris has oversupply (S > 2*S_ref)', () => {
+    it('keeps partially loaded docked ship, player gold, Oris treasury, Oris stock, and ledger untouched for >= 50 ticks when Oris has oversupply (S > 2*S_ref)', () => {
       let state = newExtendedState(102);
       state.player.ship.atHome = false;
       state.player.ship.atOris = true;
       state.player.ship.x = BALANCE.ship.port_distance_ticks;
       state.player.ship.ticksToArrival = 0;
+      const partialCargo = Math.floor(BALANCE.ship.capacity / 2);
+      state.player.ship.cargo.banh_mi = partialCargo;
       const breadSRef = orisSRef('banh_mi');
       getOris(state).inventory.banh_mi =
         Math.ceil(BALANCE.market_maker.buy_trigger_ratio * breadSRef) + 500;
       state.invariantCheckpoint = snapshotBalances(state);
+
+      expect(partialCargo).toBeGreaterThan(0);
+      expect(partialCargo).toBeLessThan(state.player.ship.capacity);
+      expect(state.player.gold).toBeGreaterThanOrEqual(
+        BALANCE.m_max * getItem('banh_mi').p_base * (state.player.ship.capacity - partialCargo)
+      );
 
       const initialCargo = { ...state.player.ship.cargo };
       const initialPlayerGold = state.player.gold;
@@ -190,22 +198,15 @@ describe('T5-P1 Oris market maker and trust regressions', () => {
           );
         }
 
-        const forbiddenGold = res.goldEntries.filter(
-          (e) =>
-            e.reason === 'market_maker_buy' ||
-            e.reason === 'market_maker_sell' ||
-            e.reason === 'port_sale' ||
-            e.reason === 'port_buy' ||
-            e.reason === 'port_purchase' ||
-            e.from === 'player' ||
-            e.to === 'player'
+        const unexpectedGold = res.goldEntries.filter(
+          (e) => !(e.reason === 'resident_tax' && e.to === 'oris_treasury')
         );
-        expect(forbiddenGold).toEqual([]);
+        expect(unexpectedGold).toEqual([]);
 
-        const forbiddenItems = res.itemEntries.filter(
-          (e) => e.from === 'ship' || e.to === 'ship' || e.reason === 'transfer'
+        const unexpectedItems = res.itemEntries.filter(
+          (e) => !(e.from === 'oris' && e.to === 'void' && e.reason === 'consumption')
         );
-        expect(forbiddenItems).toEqual([]);
+        expect(unexpectedItems).toEqual([]);
       }
     });
   });
@@ -648,6 +649,11 @@ describe('T5-P1 Oris market maker and trust regressions', () => {
           const reason = tradeMatch[6];
 
           expect(submittedTradeCmdIds.has(cmdId)).toBe(true);
+          expect(
+            res.goldEntries.some(
+              (e) => (e.reason === 'port_sale' || e.reason === 'port_buy') && e.commandId === cmdId
+            )
+          ).toBe(true);
           expect(traceTick).toBe(t);
           expect(before).toBe(prevTrust);
           expect(after).toBe(curTrust);
