@@ -167,6 +167,14 @@ The Builder 10,800 target of 2× was not met: seed-42 throughput increased about
 - **DIFF MISMATCHES:** 0 across 151,605 paired ticks; 14 independent bot runs matched.
 - **PERFORMANCE TARGET:** Meaningful measured win/no regression: PASS. Aspirational 2× Builder and profile 60% clone-cost thresholds: NOT MET.
 - **GATE:** PASS, exit 0 on code SHA `5b73458c937e468ce2b3f67a49fea6284939a17e`; duration NOT MEASURED.
-- **REVIEWER:** PENDING.
+- **REVIEWER:** PASS — adoption recommended.
 
-**Remaining bottleneck / recommendation:** cloning remains the dominant sampled CPU cost (candidate inclusive `cloneState` around 92% for both profiles; recursive `cloneJsonValue` is the largest self sample). The growing `appliedCommandIds` map drives the measured state growth. Keep scope closed; wait for the fresh independent reviewer before any further optimization. The BASE report's Windows product-label clarification is report metadata only, not a source change.
+## Independent review
+
+- **Verdict:** PASS; adoption recommended.
+- **Candidate code SHA reviewed:** `5b73458c937e468ce2b3f67a49fea6284939a17e`.
+- **Report HEAD at review:** `a00017fb8538cf209b3d0dc43de3cbf2dadf61f6`.
+- Reviewer shell access was denied. The reviewer used source/diff reads and raw artifact recomputation; it did not rerun the targeted tests, gate, or benchmarks. Saved targeted test logs were inspected.
+- **LOW finding:** `p1c-5b734-gate.log` itself does not embed the candidate SHA or exit code. The exact-SHA/exit-0 association is recorded in the adjacent handoff and corroborated by the candidate-era 238-test log, 14-test `state-cloning.test.ts`, and matching hashes. No code correctness finding was reported.
+
+**Remaining bottleneck / recommendation:** cloning remains the dominant sampled CPU cost (candidate inclusive `cloneState` around 92% for both profiles; recursive `cloneJsonValue` is the largest self sample). The growing `appliedCommandIds` map drives the measured state growth. Retain the reviewed candidate; do not broaden scope to a second optimization without new owner authorization. The BASE report's Windows product-label clarification is report metadata only, not a source change.
