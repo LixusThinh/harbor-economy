@@ -35,7 +35,12 @@ import {
   getLevelForPop,
   tickPopulation,
 } from './population';
-import { applyTrustChange, applyDailyForget } from './trust';
+import {
+  applyTrustChange,
+  applyDailyForget,
+  getNetTradeValueMg,
+  getTradeTrustTarget,
+} from './trust';
 import { Ledger } from './ledger';
 import { checkInvariants, snapshotBalances } from './invariants';
 import {
@@ -138,6 +143,21 @@ function applyCommands(ctx: StepContext): void {
   const gameDay = Math.floor(ctx.state.tick / BALANCE.day_ticks);
   if (gameDay !== ctx.state.lastDay) {
     ctx.state.trustDayChange = {} as Record<string, number>;
+    const gainUnits = Math.round(BALANCE.trust.trade_gain_per_100_gold * TRUST_GAIN_SCALE);
+    const denom = GOLD_SCALE * TRUST_GAIN_SCALE;
+    const dailyValueMg = getNetTradeValueMg(
+      Object.values(ctx.state.trustTradeVolume.oris ?? {})
+    );
+    const tradeCarry = getTradeTrustTarget(
+      dailyValueMg,
+      ctx.state.trustTradeCarry.oris || 0,
+      gainUnits,
+      denom
+    );
+    ctx.state.trustTradeCarry.oris = tradeCarry.carry;
+    ctx.state.trustTradeVolume = { oris: {} };
+    ctx.state.trustTradeDesired = { oris: 0 };
+    ctx.state.trustTradeGranted = { oris: 0 };
   }
   if (ctx.state.tick % BALANCE.slippage_window_ticks === 0) {
     for (const key of Object.keys(ctx.state.slippageWindow)) {
@@ -829,29 +849,81 @@ function applyOrisTrade(ctx: StepContext, action: Action, commandId: number): vo
 
   const dumping = isSell && (qBefore + maxQty) / Math.max(sRef, 1) > 1;
   if (dumping) s.city.dumpCount += 1;
-  let rawDelta: number;
+  s.trustTradeVolume.oris ??= {};
+  const volume = s.trustTradeVolume.oris[item] ??= {
+    boughtQty: 0,
+    boughtMg: 0,
+    soldQty: 0,
+    soldMg: 0,
+  };
+  if (isSell) {
+    volume.soldQty += maxQty;
+    volume.soldMg += amountMg;
+  } else {
+    volume.boughtQty += maxQty;
+    volume.boughtMg += amountMg;
+  }
+  const gainUnits = Math.round(BALANCE.trust.trade_gain_per_100_gold * TRUST_GAIN_SCALE);
+  const denom = GOLD_SCALE * TRUST_GAIN_SCALE;
+  const dailyValueMg = getNetTradeValueMg(Object.values(s.trustTradeVolume.oris));
+  const target = getTradeTrustTarget(
+    dailyValueMg,
+    s.trustTradeCarry.oris || 0,
+    gainUnits,
+    denom
+  );
+  const desiredBefore = s.trustTradeDesired.oris || 0;
+  const desiredDelta = target.desiredCenti - desiredBefore;
+
+  if (desiredDelta > 0) {
+    if (!dumping) {
+      const dayChange = s.trustDayChange.oris || 0;
+      const result = applyTrustChange('oris', trustNpc.trust, desiredDelta / 100, dayChange);
+      trustNpc.trust = result.newTrust;
+      s.trustDayChange.oris = addTrustDayChange(dayChange, result.delta);
+      s.trustTradeGranted.oris = (s.trustTradeGranted.oris || 0)
+        + Math.max(0, Math.round(result.delta * 100));
+      if (result.delta !== 0) {
+        const message = `Trust oris: cmd=${commandId} tick=${s.tick} delta=${result.delta} ${result.oldTrust}->${result.newTrust} (trade)`;
+        s.eventLog.push(message);
+        ctx.events.push(message);
+      }
+    }
+  } else if (desiredDelta < 0) {
+    const granted = s.trustTradeGranted.oris || 0;
+    const requestedReversal = Math.min(granted, Math.max(0, granted - target.desiredCenti));
+    if (requestedReversal > 0) {
+      const oldCenti = Math.round(trustNpc.trust * 100);
+      const minimumCenti = Math.round(BALANCE.trust.min * 100);
+      const newCenti = Math.max(minimumCenti, oldCenti - requestedReversal);
+      const reversed = oldCenti - newCenti;
+      trustNpc.trust = newCenti / 100;
+      s.trustTradeGranted.oris = granted - reversed;
+      const dayChangeCenti = Math.round((s.trustDayChange.oris || 0) * 100);
+      s.trustDayChange.oris = Math.max(0, dayChangeCenti - reversed) / 100;
+      if (reversed > 0) {
+        const delta = -reversed / 100;
+        const message = `Trust oris: cmd=${commandId} tick=${s.tick} delta=${delta} ${oldCenti / 100}->${trustNpc.trust} (trade_reversal)`;
+        s.eventLog.push(message);
+        ctx.events.push(message);
+      }
+    }
+  }
+  s.trustTradeDesired.oris = target.desiredCenti;
+  trustNpc.lastInteractionTick = s.tick;
   if (dumping) {
-    rawDelta = -(BALANCE.trust.sell_dump_penalty_per_event
+    const rawDelta = -(BALANCE.trust.sell_dump_penalty_per_event
       + Math.floor(amountMg / (500 * GOLD_SCALE))
       * BALANCE.trust.sell_dump_penalty_per_500_gold);
-  } else {
-    const gainUnits = Math.round(BALANCE.trust.trade_gain_per_100_gold * TRUST_GAIN_SCALE);
-    const denom = GOLD_SCALE * TRUST_GAIN_SCALE;
-    const total = (s.trustTradeCarry.oris || 0) + amountMg * gainUnits;
-    const centiTrust = Math.floor(total / denom);
-    s.trustTradeCarry.oris = total % denom;
-    rawDelta = centiTrust / 100;
-  }
-  const dayChange = s.trustDayChange.oris || 0;
-  const result = applyTrustChange('oris', trustNpc.trust, rawDelta, dayChange);
-  trustNpc.trust = result.newTrust;
-  trustNpc.lastInteractionTick = s.tick;
-  s.trustDayChange.oris = addTrustDayChange(dayChange, result.delta);
-  if (result.delta !== 0) {
-    const reason = dumping ? 'dumping' : 'trade';
-    const message = `Trust oris: cmd=${commandId} tick=${s.tick} delta=${result.delta} ${result.oldTrust}->${result.newTrust} (${reason})`;
-    s.eventLog.push(message);
-    ctx.events.push(message);
+    const dayChange = s.trustDayChange.oris || 0;
+    const result = applyTrustChange('oris', trustNpc.trust, rawDelta, dayChange);
+    trustNpc.trust = result.newTrust;
+    s.trustDayChange.oris = addTrustDayChange(dayChange, result.delta);
+    if (result.delta !== 0) {
+      const message = `Trust oris: cmd=${commandId} tick=${s.tick} delta=${result.delta} ${result.oldTrust}->${result.newTrust} (dumping)`;
+      s.eventLog.push(message);
+      ctx.events.push(message);
+    }
   }
 
   if (maxQty < requested!) {
@@ -879,6 +951,9 @@ const EXTENDED_STATE_FIELDS = {
   trustDayChange: true,
   giftedNpcDay: true,
   trustTradeCarry: true,
+  trustTradeVolume: true,
+  trustTradeDesired: true,
+  trustTradeGranted: true,
   lastDay: true,
   eventLog: true,
   moneyRemainder: true,

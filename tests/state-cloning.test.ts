@@ -250,6 +250,46 @@ describe('step state cloning and immutability', () => {
     expect(result.trustTradeCarry).toEqual({ oris: 0 });
   });
 
+  it('clones and hashes the daily per-item trade trust ledger and its centi-trust tracking', () => {
+    const state = newExtendedState(37);
+    state.trustTradeVolume.oris!.banh_mi = {
+      boughtQty: 40,
+      boughtMg: 800_000,
+      soldQty: 10,
+      soldMg: 190_000,
+    };
+    state.trustTradeDesired.oris = 600;
+    state.trustTradeGranted.oris = 600;
+    const initialHash = stateHash(state);
+    state.trustTradeDesired.oris = 601;
+    expect(stateHash(state)).not.toBe(initialHash);
+    state.trustTradeDesired.oris = 600;
+    state.trustTradeGranted.oris = 601;
+    expect(stateHash(state)).not.toBe(initialHash);
+    state.trustTradeGranted.oris = 600;
+    state.trustTradeVolume.oris!.banh_mi!.soldMg++;
+    expect(stateHash(state)).not.toBe(initialHash);
+    state.trustTradeVolume.oris!.banh_mi!.soldMg--;
+    const clone = step(state, [], [() => {}]).state;
+
+    expect(clone.trustTradeVolume).toEqual(state.trustTradeVolume);
+    expect(clone.trustTradeVolume).not.toBe(state.trustTradeVolume);
+    expect(clone.trustTradeVolume.oris).not.toBe(state.trustTradeVolume.oris);
+    expect(clone.trustTradeVolume.oris!.banh_mi).not.toBe(state.trustTradeVolume.oris!.banh_mi);
+    expect(clone.trustTradeDesired).not.toBe(state.trustTradeDesired);
+    expect(clone.trustTradeGranted).not.toBe(state.trustTradeGranted);
+
+    clone.trustTradeVolume.oris!.banh_mi!.soldQty = 11;
+    clone.trustTradeDesired.oris = 601;
+    clone.trustTradeGranted.oris = 599;
+    expect(state.trustTradeVolume.oris!.banh_mi!.soldQty).toBe(10);
+    expect(state.trustTradeDesired.oris).toBe(600);
+    expect(state.trustTradeGranted.oris).toBe(600);
+
+    state.trustTradeVolume.oris!.banh_mi!.soldQty++;
+    expect(stateHash(state)).not.toBe(initialHash);
+  });
+
   it('negative control: the aliasing assertion rejects an intentionally shallow clone', () => {
     const source = newExtendedState(31);
     const shallow = { ...source };

@@ -125,12 +125,13 @@ describe('T5 Oris correctness regressions', () => {
       { id: 303, type: 'BUY_AT_ORIS', item: 'banh_mi', qty: 50 },
     ]);
 
-    expect(getOris(result.state).trust).toBe(BALANCE.trust.max);
-    expect(result.state.trustDayChange.oris).toBe(BALANCE.trust.gift);
+    expect(getOris(result.state).trust).toBe(BALANCE.trust.max - BALANCE.trust.gift);
+    expect(result.state.trustDayChange.oris).toBe(0);
     expect(result.events.filter((event) => event.startsWith('Trust oris:'))).toEqual([
-      expect.stringContaining(
-        `delta=${BALANCE.trust.gift} ${BALANCE.trust.max - BALANCE.trust.gift}->${BALANCE.trust.max}`
-      ),
+      `Trust oris: cmd=302 tick=1 delta=${BALANCE.trust.gift} ` +
+        `${BALANCE.trust.max - BALANCE.trust.gift}->${BALANCE.trust.max} (trade)`,
+      `Trust oris: cmd=303 tick=1 delta=${-BALANCE.trust.gift} ` +
+        `${BALANCE.trust.max}->${BALANCE.trust.max - BALANCE.trust.gift} (trade_reversal)`,
     ]);
     expect(result.state.invariantViolations).toEqual([]);
   });

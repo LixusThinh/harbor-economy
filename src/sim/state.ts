@@ -73,6 +73,13 @@ export interface NPCAccount {
   lastInteractionTick: number;
 }
 
+export interface TradeTrustVolume {
+  boughtQty: number;
+  boughtMg: number;
+  soldQty: number;
+  soldMg: number;
+}
+
 export interface PriceState {
   item: ItemId;
   stock: number; // S[c][g]
@@ -153,6 +160,9 @@ export interface SimState {
   trustDayChange: Record<NPCId, number>; // key: npcId -> change this day
   giftedNpcDay: Record<NPCId, number>; // key: npcId -> game day of last successful gift
   trustTradeCarry: Record<NPCId, number>; // unconverted trade-trust units below 0.01 trust
+  trustTradeVolume: Partial<Record<NPCId, Partial<Record<ItemId, TradeTrustVolume>>>>;
+  trustTradeDesired: Partial<Record<NPCId, number>>; // integer centi-trust
+  trustTradeGranted: Partial<Record<NPCId, number>>; // actual integer centi-trust added
   lastDay: number; // last day tick boundary processed
   eventLog: string[];
   // Money streams that produce fractional mg per tick: key `${account}:${item}:${reason}`
@@ -223,6 +233,12 @@ export function ensureStateDefaults(state: ExtendedState): ExtendedState {
   state.trustDayChange ??= {} as Record<NPCId, number>;
   state.giftedNpcDay ??= {} as Record<NPCId, number>;
   state.trustTradeCarry ??= { oris: 0 } as Record<NPCId, number>;
+  state.trustTradeVolume ??= { oris: {} };
+  state.trustTradeDesired ??= { oris: 0 };
+  state.trustTradeGranted ??= { oris: 0 };
+  state.trustTradeVolume.oris ??= {};
+  state.trustTradeDesired.oris ??= 0;
+  state.trustTradeGranted.oris ??= 0;
   return state;
 }
 
@@ -286,6 +302,9 @@ export function newExtendedState(seed: number): ExtendedState {
     trustDayChange: {} as Record<NPCId, number>,
     giftedNpcDay: {} as Record<NPCId, number>,
     trustTradeCarry: { oris: 0 } as Record<NPCId, number>,
+    trustTradeVolume: { oris: {} },
+    trustTradeDesired: { oris: 0 },
+    trustTradeGranted: { oris: 0 },
     lastDay: 0,
     eventLog: [],
     moneyRemainder: {},
@@ -387,6 +406,9 @@ export interface ReadonlyState {
   trustDayChange: Record<NPCId, number>;
   giftedNpcDay: Record<NPCId, number>;
   trustTradeCarry: Record<NPCId, number>;
+  trustTradeVolume: Partial<Record<NPCId, Partial<Record<ItemId, TradeTrustVolume>>>>;
+  trustTradeDesired: Partial<Record<NPCId, number>>;
+  trustTradeGranted: Partial<Record<NPCId, number>>;
   lastDay: number;
   eventLog: string[];
   contracts: Contract[];

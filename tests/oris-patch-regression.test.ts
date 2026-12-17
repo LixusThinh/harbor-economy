@@ -536,15 +536,18 @@ describe('T5-P1 Oris market maker and trust regressions', () => {
   describe('P1e: full-game Trust audit across multiple days', () => {
     it('traces every trust change to its commandId/tick/delta/before->after and enforces per-event (20) and per-day (40) caps', () => {
       let state = newExtendedState(105);
-      // Dock ship at Oris with 50 rum for Day 0 high-value trades; store 50 go at home for Day 2 dumping loop.
+      // Dock ship at Oris; store 100 go at home for Day 2 dumping loop.
       state.player.ship.atHome = false;
       state.player.ship.atOris = true;
       state.player.ship.x = BALANCE.ship.port_distance_ticks;
       state.player.ship.ticksToArrival = 0;
       state.player.ship.cargo.rum = 50;
-      state.player.inventory.go = 50;
+      state.player.inventory.go = 100;
+      state.player.gold = 1_000_000_000;
+      state.city.gold = 1_000_000_000;
+      getOris(state).trust = 10;
 
-      // Start Oris rum price at m_max * p_base so 50 rum trade exceeds 2000 gold (rawDelta > 20 -> hits cap 20).
+      // A 50-rum sale and 50-bread purchase each exceed the +20 event cap.
       const rumSRef = orisSRef('rum');
       getOris(state).inventory.rum = Math.round(rumSRef);
       state.orisPrices.rum = {
@@ -552,6 +555,13 @@ describe('T5-P1 Oris market maker and trust regressions', () => {
         stock: getOris(state).inventory.rum,
         sRef: rumSRef,
         display: BALANCE.m_max * getItem('rum').p_base,
+      };
+      const breadSRef = orisSRef('banh_mi');
+      state.orisPrices.banh_mi = {
+        item: 'banh_mi',
+        stock: getOris(state).inventory.banh_mi,
+        sRef: breadSRef,
+        display: BALANCE.m_max * getItem('banh_mi').p_base,
       };
       state.invariantCheckpoint = snapshotBalances(state);
 
@@ -563,46 +573,66 @@ describe('T5-P1 Oris market maker and trust regressions', () => {
         schedule.set(tick, list);
       };
 
-      // Day 0: three high-value trades (hit per-event cap 20 twice -> per-day cap 40, third clamped to 0), then go home.
+      // Day 0: two positive trades hit the +20/event cap and +40/day cap.
+      // A third positive attempt is blocked; selling the buys back reverses the actual +40.
       addCmd(1, { id: 1001, type: 'SELL_AT_ORIS', item: 'rum', qty: 50 });
-      addCmd(2, { id: 1002, type: 'BUY_AT_ORIS', item: 'rum', qty: 50 });
-      addCmd(3, { id: 1003, type: 'SELL_AT_ORIS', item: 'rum', qty: 50 });
-      addCmd(4, { id: 1004, type: 'SEND_SHIP_HOME' });
+      addCmd(2, { id: 1002, type: 'BUY_AT_ORIS', item: 'banh_mi', qty: 50 });
+      addCmd(3, { id: 1003, type: 'SELL_AT_ORIS', item: 'banh_mi', qty: 1 });
+      addCmd(3, { id: 1004, type: 'BUY_AT_ORIS', item: 'go', qty: 1 });
+      addCmd(4, { id: 1005, type: 'SELL_AT_ORIS', item: 'banh_mi', qty: 49 });
+      addCmd(4, { id: 1006, type: 'SELL_AT_ORIS', item: 'go', qty: 1 });
+      addCmd(5, { id: 1007, type: 'BUY_AT_ORIS', item: 'rum', qty: 50 });
+      addCmd(6, { id: 1008, type: 'SEND_SHIP_HOME' });
+      addCmd(306, { id: 1009, type: 'UNLOAD_SHIP', item: 'rum', qty: 50 });
 
       // Day 1 (ticks 3600..7199): no Oris interactions -> Day 2 boundary (tick 7200) triggers daily_forget.
-      // At tick 7200 ship is at home (arrived tick 303); load 50 go and sail to Oris (arrives tick 7500).
-      addCmd(7200, { id: 1005, type: 'LOAD_SHIP', item: 'go', qty: 50 });
-      addCmd(7201, { id: 1006, type: 'SEND_SHIP_TO_ORIS' });
+      // The ship returned on tick 305 and was unloaded; load 50 go and sail to Oris (arrives tick 7500).
+      addCmd(7200, { id: 1010, type: 'LOAD_SHIP', item: 'go', qty: 50 });
+      addCmd(7201, { id: 1011, type: 'SEND_SHIP_TO_ORIS' });
 
       // Day 2 inside a single slippage window [7500, 7799]: sell 5x 50 go = 250 > sRef(216) to trigger dumping.
-      addCmd(7501, { id: 1007, type: 'SELL_AT_ORIS', item: 'go', qty: 50 });
-      addCmd(7502, { id: 1008, type: 'BUY_AT_ORIS', item: 'go', qty: 50 });
-      addCmd(7503, { id: 1009, type: 'SELL_AT_ORIS', item: 'go', qty: 50 });
-      addCmd(7504, { id: 1010, type: 'BUY_AT_ORIS', item: 'go', qty: 50 });
-      addCmd(7505, { id: 1011, type: 'SELL_AT_ORIS', item: 'go', qty: 50 });
-      addCmd(7506, { id: 1012, type: 'BUY_AT_ORIS', item: 'go', qty: 50 });
-      addCmd(7507, { id: 1013, type: 'SELL_AT_ORIS', item: 'go', qty: 50 });
-      addCmd(7508, { id: 1014, type: 'BUY_AT_ORIS', item: 'go', qty: 50 });
-      addCmd(7509, { id: 1015, type: 'SELL_AT_ORIS', item: 'go', qty: 50 });
+      addCmd(7501, { id: 1012, type: 'SELL_AT_ORIS', item: 'go', qty: 50 });
+      addCmd(7502, { id: 1013, type: 'BUY_AT_ORIS', item: 'go', qty: 50 });
+      addCmd(7503, { id: 1014, type: 'SELL_AT_ORIS', item: 'go', qty: 50 });
+      addCmd(7504, { id: 1015, type: 'BUY_AT_ORIS', item: 'go', qty: 50 });
+      addCmd(7505, { id: 1016, type: 'SELL_AT_ORIS', item: 'go', qty: 50 });
+      addCmd(7506, { id: 1017, type: 'BUY_AT_ORIS', item: 'go', qty: 50 });
+      addCmd(7507, { id: 1018, type: 'SELL_AT_ORIS', item: 'go', qty: 50 });
+      addCmd(7508, { id: 1019, type: 'BUY_AT_ORIS', item: 'go', qty: 50 });
+      addCmd(7509, { id: 1020, type: 'SELL_AT_ORIS', item: 'go', qty: 50 });
 
       const tradeTraceRe =
-        /^Trust oris: cmd=(\d+) tick=(\d+) delta=(-?\d+(?:\.\d+)?) (-?\d+(?:\.\d+)?)->(-?\d+(?:\.\d+)?) \((trade|dumping)\)$/;
+        /^Trust oris: cmd=(\d+) tick=(\d+) delta=(-?\d+(?:\.\d+)?) (-?\d+(?:\.\d+)?)->(-?\d+(?:\.\d+)?) \((trade|dumping|trade_reversal)\)$/;
       const forgetTraceRe =
         /^Trust oris: tick=(\d+) (-?\d+(?:\.\d+)?)->(-?\d+(?:\.\d+)?) \(daily_forget\)$/;
 
-      const dayAbsDelta = new Map<number, number>();
+      const dayMaxAllowance = new Map<number, number>();
+      const dayAllowance = new Map<number, number>();
+      const dayPositiveTrade = new Map<number, number>();
+      const dayReversal = new Map<number, number>();
+      const dayDumpingLoss = new Map<number, number>();
+      const dayStartTrust = new Map<number, number>();
       let sawPerEventCap = false;
       let sawPerDayCapBlocked = false;
       let sawDailyForget = false;
       let sawDumping = false;
       let sawNormalTradeGain = false;
+      let sawUncappedReversal = false;
 
       const totalTicks = 7600;
       for (let t = 1; t <= totalTicks; t++) {
         const actions = schedule.get(t) ?? [];
+        const day = Math.floor(t / BALANCE.day_ticks);
         const prevTrust = getOris(state).trust;
         const prevLastInteractionTick = getOris(state).lastInteractionTick;
         const prevEventLogLen = state.eventLog.length;
+        if (!dayAllowance.has(day)) {
+          dayAllowance.set(day, 0);
+          dayPositiveTrade.set(day, 0);
+          dayReversal.set(day, 0);
+          dayDumpingLoss.set(day, 0);
+          dayStartTrust.set(day, prevTrust);
+        }
 
         const res = stepFullAndCapture(state, actions);
         state = res.state;
@@ -622,75 +652,104 @@ describe('T5-P1 Oris market maker and trust regressions', () => {
             .map((a) => a.id)
         );
 
-        if (curTrust === prevTrust) {
+        if (curTrust === prevTrust && trustEvents.length === 0) {
           expect(trustEvents).toEqual([]);
           if (t === 3) {
-            // Trade 3 on Day 0 executed port_sale > 2000g but trust delta was clamped to 0 by per-day cap 40.
-            expect(res.goldEntries.some((e) => e.reason === 'port_sale' && e.commandId === 1003)).toBe(true);
+            // Third positive trade executes, but the live daily allowance is exhausted.
+            expect(res.goldEntries.some((e) => e.reason === 'port_buy' && e.commandId === 1004)).toBe(true);
             sawPerDayCapBlocked = true;
           }
+          expect(state.trustDayChange.oris || 0).toBe(dayAllowance.get(day));
           continue;
         }
 
-        expect(trustEvents).toHaveLength(1);
-        const trace = trustEvents[0];
-        const day = Math.floor(t / BALANCE.day_ticks);
+        expect(trustEvents.length).toBeGreaterThan(0);
+        let tracedTrust = prevTrust;
+        for (const trace of trustEvents) {
+          const tradeMatch = trace.match(tradeTraceRe);
+          const forgetMatch = trace.match(forgetTraceRe);
+          expect(tradeMatch || forgetMatch, `Unrecognized trust trace: ${trace}`).not.toBeNull();
 
-        const tradeMatch = trace.match(tradeTraceRe);
-        const forgetMatch = trace.match(forgetTraceRe);
-        expect(tradeMatch || forgetMatch, `Unrecognized trust trace: ${trace}`).not.toBeNull();
+          if (tradeMatch) {
+            const cmdId = Number(tradeMatch[1]);
+            const traceTick = Number(tradeMatch[2]);
+            const delta = Number(tradeMatch[3]);
+            const before = Number(tradeMatch[4]);
+            const after = Number(tradeMatch[5]);
+            const reason = tradeMatch[6];
 
-        if (tradeMatch) {
-          const cmdId = Number(tradeMatch[1]);
-          const traceTick = Number(tradeMatch[2]);
-          const delta = Number(tradeMatch[3]);
-          const before = Number(tradeMatch[4]);
-          const after = Number(tradeMatch[5]);
-          const reason = tradeMatch[6];
+            expect(submittedTradeCmdIds.has(cmdId)).toBe(true);
+            expect(
+              res.goldEntries.some(
+                (e) => (e.reason === 'port_sale' || e.reason === 'port_buy') && e.commandId === cmdId
+              )
+            ).toBe(true);
+            expect(traceTick).toBe(t);
+            expect(before).toBe(tracedTrust);
+            expect(after - before).toBeCloseTo(delta, 6);
 
-          expect(submittedTradeCmdIds.has(cmdId)).toBe(true);
-          expect(
-            res.goldEntries.some(
-              (e) => (e.reason === 'port_sale' || e.reason === 'port_buy') && e.commandId === cmdId
-            )
-          ).toBe(true);
-          expect(traceTick).toBe(t);
-          expect(before).toBe(prevTrust);
-          expect(after).toBe(curTrust);
-          expect(after - before).toBeCloseTo(delta, 6);
-          expect(Math.abs(delta)).toBeLessThanOrEqual(BALANCE.trust.cap_per_event);
+            let allowance = dayAllowance.get(day)!;
+            if (reason === 'trade') {
+              expect(delta).toBeGreaterThan(0);
+              expect(Math.abs(delta)).toBeLessThanOrEqual(BALANCE.trust.cap_per_event);
+              dayPositiveTrade.set(day, dayPositiveTrade.get(day)! + delta);
+              allowance += delta;
+              if (Math.abs(delta) === BALANCE.trust.cap_per_event) sawPerEventCap = true;
+              if (delta < BALANCE.trust.cap_per_event) sawNormalTradeGain = true;
+            } else if (reason === 'dumping') {
+              expect(delta).toBeLessThan(0);
+              expect(Math.abs(delta)).toBeLessThanOrEqual(BALANCE.trust.cap_per_event);
+              dayDumpingLoss.set(day, dayDumpingLoss.get(day)! + Math.abs(delta));
+              allowance += Math.abs(delta);
+              sawDumping = true;
+            } else {
+              expect(reason).toBe('trade_reversal');
+              expect(delta).toBeLessThan(0);
+              const reversed = Math.abs(delta);
+              expect(reversed).toBeLessThanOrEqual(dayPositiveTrade.get(day)!);
+              dayReversal.set(day, dayReversal.get(day)! + reversed);
+              expect(dayReversal.get(day)).toBeLessThanOrEqual(dayPositiveTrade.get(day)!);
+              expect(after).toBeGreaterThanOrEqual(
+                dayStartTrust.get(day)! - dayDumpingLoss.get(day)!
+              );
+              expect(allowance).toBeGreaterThanOrEqual(reversed);
+              allowance -= reversed;
+              if (reversed > BALANCE.trust.cap_per_event) sawUncappedReversal = true;
+            }
 
-          const nextDayTotal = (dayAbsDelta.get(day) ?? 0) + Math.abs(delta);
-          expect(nextDayTotal).toBeLessThanOrEqual(BALANCE.trust.cap_per_day_per_npc);
-          dayAbsDelta.set(day, nextDayTotal);
+            expect(allowance).toBeGreaterThanOrEqual(0);
+            expect(allowance).toBeLessThanOrEqual(BALANCE.trust.cap_per_day_per_npc);
+            dayAllowance.set(day, allowance);
+            dayMaxAllowance.set(day, Math.max(dayMaxAllowance.get(day) ?? 0, allowance));
+            tracedTrust = after;
+          } else if (forgetMatch) {
+            const traceTick = Number(forgetMatch[1]);
+            const before = Number(forgetMatch[2]);
+            const after = Number(forgetMatch[3]);
 
-          if (Math.abs(delta) === BALANCE.trust.cap_per_event) sawPerEventCap = true;
-          if (reason === 'trade' && delta > 0 && delta < BALANCE.trust.cap_per_event) {
-            sawNormalTradeGain = true;
+            expect(traceTick).toBe(t);
+            expect(t % BALANCE.day_ticks).toBe(0);
+            expect(t - prevLastInteractionTick).toBeGreaterThanOrEqual(
+              BALANCE.trust.decay_if_no_interaction_days * BALANCE.day_ticks
+            );
+            expect(before).toBe(tracedTrust);
+            expect(after).toBe(curTrust);
+            dayStartTrust.set(day, after);
+            sawDailyForget = true;
+            tracedTrust = after;
           }
-          if (reason === 'dumping' && delta < 0) sawDumping = true;
-        } else if (forgetMatch) {
-          const traceTick = Number(forgetMatch[1]);
-          const before = Number(forgetMatch[2]);
-          const after = Number(forgetMatch[3]);
-
-          expect(traceTick).toBe(t);
-          expect(t % BALANCE.day_ticks).toBe(0);
-          expect(t - prevLastInteractionTick).toBeGreaterThanOrEqual(
-            BALANCE.trust.decay_if_no_interaction_days * BALANCE.day_ticks
-          );
-          expect(before).toBe(prevTrust);
-          expect(after).toBe(curTrust);
-          sawDailyForget = true;
         }
+        expect(tracedTrust).toBe(curTrust);
+        expect(state.trustDayChange.oris || 0).toBe(dayAllowance.get(day));
       }
 
       expect(sawPerEventCap).toBe(true);
-      expect(dayAbsDelta.get(0)).toBe(BALANCE.trust.cap_per_day_per_npc);
+      expect(dayMaxAllowance.get(0)).toBe(BALANCE.trust.cap_per_day_per_npc);
       expect(sawPerDayCapBlocked).toBe(true);
       expect(sawDailyForget).toBe(true);
       expect(sawNormalTradeGain).toBe(true);
       expect(sawDumping).toBe(true);
+      expect(sawUncappedReversal).toBe(true);
       expect(state.city.dumpCount).toBeGreaterThanOrEqual(1);
     }, 60_000);
   });

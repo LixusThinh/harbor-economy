@@ -4,6 +4,42 @@
 
 import type { NPCId } from './balance';
 import { BALANCE, getTrustBand } from './balance';
+import type { TradeTrustVolume } from './state';
+
+export interface TradeTrustTarget {
+  desiredCenti: number;
+  carry: number;
+}
+
+/** Sum each item's whole-day net trade value, rounding down per item. */
+export function getNetTradeValueMg(
+  items: Iterable<TradeTrustVolume>
+): number {
+  let total = 0n;
+  for (const { boughtQty, boughtMg, soldQty, soldMg } of items) {
+    if (boughtQty > soldQty && boughtQty > 0) {
+      total += BigInt(boughtMg) * BigInt(boughtQty - soldQty) / BigInt(boughtQty);
+    } else if (soldQty > boughtQty && soldQty > 0) {
+      total += BigInt(soldMg) * BigInt(soldQty - boughtQty) / BigInt(soldQty);
+    }
+  }
+  return Number(total);
+}
+
+/** Convert the day's net value plus prior carry into integer centi-trust. */
+export function getTradeTrustTarget(
+  valueMg: number,
+  carry: number,
+  gainUnits: number,
+  denominator: number
+): TradeTrustTarget {
+  const total = BigInt(carry) + BigInt(valueMg) * BigInt(gainUnits);
+  const divisor = BigInt(denominator);
+  return {
+    desiredCenti: Number(total / divisor),
+    carry: Number(total % divisor),
+  };
+}
 
 export interface TrustResult {
   npcId: NPCId;
