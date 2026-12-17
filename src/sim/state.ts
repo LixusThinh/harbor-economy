@@ -2,7 +2,7 @@
 // Serializable simulation state. Pure data, no methods.
 
 import type { ItemId, BuildingId, NPCId } from './balance';
-import { BALANCE } from './balance';
+import { BALANCE, getCityLevel } from './balance';
 
 // Re-export the id unions so other sim modules can import them from state.
 export type { ItemId, BuildingId, NPCId } from './balance';
@@ -35,10 +35,13 @@ export interface PlayerAccount {
   ship: Ship;
   faucetTotal: number; // integer mg
   sinkTotal: number; // integer mg
+  portSaleRevenue: number; // metrics only, integer mg
+  portBuySpend: number; // metrics only, integer mg
 }
 
 export interface CityAccount {
   gold: number; // Oris treasury, integer mg
+  dumpCount: number;
   population: number;
   level: number;
   faucetTotal: number; // integer mg
@@ -121,7 +124,7 @@ export interface LedgerState {
 export interface CheckpointSnapshot {
   tick?: number; // absent on snapshots serialized before population tick validation
   gold: { player: number; oris_treasury: number };
-  items: { player: Record<ItemId, number>; ship: Record<ItemId, number> };
+  items: { player: Record<ItemId, number>; ship: Record<ItemId, number>; oris: Record<ItemId, number> };
   population: number;
   level: number;
   populationChangesCount: number;
@@ -143,18 +146,21 @@ export interface SimState {
   city: CityAccount;
   npcs: NPCAccount[];
   prices: Record<ItemId, PriceState>;
+  orisPrices: Record<ItemId, PriceState>;
   // Slippage windows: Q_cum per item per port (home and Oris)
   slippageWindow: Record<string, number>; // key: `${port}:${itemId}`
   // Trust change tracking per day
   trustDayChange: Record<NPCId, number>; // key: npcId -> change this day
+  giftedNpcDay: Record<NPCId, number>; // key: npcId -> game day of last successful gift
+  trustTradeCarry: Record<NPCId, number>; // unconverted trade-trust units below 0.01 trust
   lastDay: number; // last day tick boundary processed
   eventLog: string[];
   // Money streams that produce fractional mg per tick: key `${account}:${item}:${reason}`
   // -> integer tenths-of-mg remainder (R10). Conserved, hashed.
   moneyRemainder: Record<string, number>;
-  // Fractional item demand per tick: key item -> integer 1/10000-item remainder.
+  // Fractional item demand per tick: player item key or `<account>:<item>` -> integer 1/10000-item remainder.
   // Conserved, hashed.
-  itemDemandRemainder: Record<ItemId, number>;
+  itemDemandRemainder: Record<string, number>;
   ledger: LedgerState;
   nextCommandId: number;
   appliedCommandIds: Record<number, 1>;
@@ -171,6 +177,8 @@ export interface Action {
     | 'FIRE_WORKER'
     | 'LOAD_SHIP'
     | 'UNLOAD_SHIP'
+    | 'SELL_AT_ORIS'
+    | 'BUY_AT_ORIS'
     | 'SEND_SHIP_TO_ORIS'
     | 'SEND_SHIP_HOME'
     | 'GIFT'
@@ -210,7 +218,24 @@ export interface QueuedCommands {
   actions: Action[];
 }
 
+/** Fill required fields missing from serialized states created by older builds. */
+export function ensureStateDefaults(state: ExtendedState): ExtendedState {
+  state.trustDayChange ??= {} as Record<NPCId, number>;
+  state.giftedNpcDay ??= {} as Record<NPCId, number>;
+  state.trustTradeCarry ??= { oris: 0 } as Record<NPCId, number>;
+  return state;
+}
+
 export function newExtendedState(seed: number): ExtendedState {
+  const level1Pop = getCityLevel(1).pop;
+  const orisInventory = Object.fromEntries(BALANCE.items.map((item) => [
+    item.id,
+    item.id === 'banh_mi'
+      ? 200
+      : item.demand_baseline > 0
+        ? Math.round((level1Pop / 1000) * item.demand_baseline * BALANCE.day_ticks)
+        : item.default_sref,
+  ])) as Record<ItemId, number>;
   return {
     tick: 0,
     seed,
@@ -233,10 +258,13 @@ export function newExtendedState(seed: number): ExtendedState {
       },
       faucetTotal: 0,
       sinkTotal: 0,
+      portSaleRevenue: 0,
+      portBuySpend: 0,
     },
     city: {
       gold: BALANCE.cash_flow.city_treasury_oris.initial_gold,
-      population: 200,
+      dumpCount: 0,
+      population: level1Pop,
       level: 1,
       faucetTotal: 0,
       sinkTotal: 0,
@@ -244,10 +272,20 @@ export function newExtendedState(seed: number): ExtendedState {
       popShortageTicks: 0,
       populationChanges: [],
     },
-    npcs: [],
+    npcs: [{
+      id: 'oris',
+      gold: 0,
+      inventory: orisInventory,
+      ships: 1,
+      trust: BALANCE.trust.start,
+      lastInteractionTick: 0,
+    }],
     prices: {} as Record<ItemId, PriceState>,
+    orisPrices: {} as Record<ItemId, PriceState>,
     slippageWindow: {},
     trustDayChange: {} as Record<NPCId, number>,
+    giftedNpcDay: {} as Record<NPCId, number>,
+    trustTradeCarry: { oris: 0 } as Record<NPCId, number>,
     lastDay: 0,
     eventLog: [],
     moneyRemainder: {},
@@ -262,8 +300,12 @@ export function newExtendedState(seed: number): ExtendedState {
         player: BALANCE.start_gold,
         oris_treasury: BALANCE.cash_flow.city_treasury_oris.initial_gold,
       },
-      items: { player: {} as Record<ItemId, number>, ship: {} as Record<ItemId, number> },
-      population: 200,
+      items: {
+        player: {} as Record<ItemId, number>,
+        ship: {} as Record<ItemId, number>,
+        oris: { ...orisInventory },
+      },
+      population: level1Pop,
       level: 1,
       populationChangesCount: 0,
     },
@@ -324,9 +366,12 @@ export interface ReadonlyState {
     readonly ship: ReadonlyShip;
     readonly faucetTotal: number;
     readonly sinkTotal: number;
+    portSaleRevenue: number;
+    portBuySpend: number;
   };
   city: {
     readonly gold: number;
+    dumpCount: number;
     population: number;
     level: number;
     readonly faucetTotal: number;
@@ -337,8 +382,11 @@ export interface ReadonlyState {
   };
   npcs: ReadonlyNPCAccount[];
   prices: Record<ItemId, PriceState>;
+  orisPrices: Record<ItemId, PriceState>;
   slippageWindow: Record<string, number>;
   trustDayChange: Record<NPCId, number>;
+  giftedNpcDay: Record<NPCId, number>;
+  trustTradeCarry: Record<NPCId, number>;
   lastDay: number;
   eventLog: string[];
   contracts: Contract[];
@@ -347,7 +395,7 @@ export interface ReadonlyState {
   nextCommandId: number;
   appliedCommandIds: Record<number, 1>;
   readonly moneyRemainder: Record<string, number>;
-  readonly itemDemandRemainder: Record<ItemId, number>;
+  readonly itemDemandRemainder: Record<string, number>;
   // Ledger entry lists / checkpoint / violations are bookkeeping mutated by the
   // ledger store and the invariant checker (step 8), not by event mechanics.
   ledger: LedgerState;

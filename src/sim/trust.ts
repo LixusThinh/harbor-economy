@@ -21,24 +21,22 @@ export function applyTrustChange(
   delta: number,
   dayChangeSoFar: number
 ): TrustResult {
-  const capPerEvent = BALANCE.trust.cap_per_event;
-  const capPerDay = BALANCE.trust.cap_per_day_per_npc;
+  const centi = (value: number): number => Math.round(value * 100);
+  const capPerEvent = centi(BALANCE.trust.cap_per_event);
+  const capPerDay = centi(BALANCE.trust.cap_per_day_per_npc);
+  const oldCenti = centi(oldTrust);
+  let cappedDelta = Math.max(-capPerEvent, Math.min(capPerEvent, centi(delta)));
 
-  // Cap per event
-  let cappedDelta = delta;
-  if (cappedDelta > capPerEvent) cappedDelta = capPerEvent;
-  if (cappedDelta < -capPerEvent) cappedDelta = -capPerEvent;
+  const remainingDayCap = Math.max(0, capPerDay - Math.abs(centi(dayChangeSoFar)));
+  if (cappedDelta > 0) cappedDelta = Math.min(cappedDelta, remainingDayCap);
+  else if (cappedDelta < 0) cappedDelta = Math.max(cappedDelta, -remainingDayCap);
 
-  // Cap per day
-  let remainingDayCap = capPerDay - Math.abs(dayChangeSoFar);
-  if (remainingDayCap < 0) remainingDayCap = 0;
-  if (cappedDelta > 0) {
-    if (cappedDelta > remainingDayCap) cappedDelta = remainingDayCap;
-  } else if (cappedDelta < 0) {
-    if (cappedDelta < -remainingDayCap) cappedDelta = -remainingDayCap;
-  }
-
-  const newTrust = Math.max(BALANCE.trust.min, Math.min(BALANCE.trust.max, oldTrust + cappedDelta));
+  const minTrust = centi(BALANCE.trust.min);
+  const maxTrust = centi(BALANCE.trust.max);
+  const newCenti = Math.max(minTrust, Math.min(maxTrust, oldCenti + cappedDelta));
+  const newTrust = newCenti / 100;
+  const actualCenti = newCenti - oldCenti;
+  const actualDelta = actualCenti / 100;
 
   const oldBand = getTrustBand(oldTrust);
   const newBand = getTrustBand(newTrust);
@@ -48,7 +46,7 @@ export function applyTrustChange(
     npcId,
     oldTrust,
     newTrust,
-    delta: cappedDelta,
+    delta: actualDelta,
     bandChanged,
     oldBand: oldBand?.label,
     newBand: newBand?.label,

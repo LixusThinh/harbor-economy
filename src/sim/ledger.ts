@@ -44,7 +44,10 @@ export class Ledger {
   ): void {
     this.assertItemQty(qty);
     const stock = this.itemStock(account);
-    if (stock) stock[item] = (stock[item] || 0) + qty;
+    if (stock) {
+      if (account === 'oris') this.checkItemCap(item, account, stock[item] || 0, qty);
+      stock[item] = (stock[item] || 0) + qty;
+    }
     this.state.ledger.items.push({ tick, item, from: 'world', to: account, qty, reason });
   }
 
@@ -137,10 +140,11 @@ export class Ledger {
     if (!Number.isSafeInteger(pop) || pop < 0) {
       throw new Error(`ledger.consumeStream: pop must be a non-negative integer`);
     }
-    let rem = (this.state.itemDemandRemainder[item] || 0) + pop * demandTenths;
+    const key = account === 'player' ? item : `${account}:${item}`;
+    let rem = (this.state.itemDemandRemainder[key] || 0) + pop * demandTenths;
     const consumeQty = Math.floor(rem / 10000);
     rem -= consumeQty * 10000;
-    this.state.itemDemandRemainder[item] = rem;
+    this.state.itemDemandRemainder[key] = rem;
     if (consumeQty > 0) this.consume(tick, account, item, consumeQty, reason);
     return consumeQty;
   }
@@ -194,7 +198,8 @@ export class Ledger {
     to: GoldAccountId,
     amountMg: number,
     reason: string,
-    commandId?: number
+    commandId?: number,
+    item?: ItemId
   ): void {
     this.assertGoldAmount(amountMg);
     const fromAcc = this.goldOf(from);
@@ -212,7 +217,7 @@ export class Ledger {
     }
     fromAcc.set(have - amountMg);
     toAcc.set(toAcc.get() + amountMg);
-    this.pushGold(tick, from, to, amountMg, reason, 'internal_transfer', undefined, commandId);
+    this.pushGold(tick, from, to, amountMg, reason, 'internal_transfer', item, commandId);
   }
 
   /**
@@ -263,9 +268,8 @@ export class Ledger {
         return this.state.player.inventory;
       case 'ship':
         return this.state.player.ship.cargo;
-      // Oris item stock is not tracked in this slice (R6: static city).
-      // world/void are pseudo-accounts with no storage.
       case 'oris':
+        return this.state.npcs.find((npc) => npc.id === 'oris')!.inventory;
       case 'world':
       case 'void':
         return null;
@@ -290,6 +294,14 @@ export class Ledger {
         );
       }
       return;
+    }
+    if (to === 'oris') {
+      cap = getCityLevel(1).cap_per_good;
+      if (current + qty > cap) {
+        throw new Error(
+          `ledger.transferItem: Oris cap ${cap} for ${item} exceeded (have ${current}, +${qty})`
+        );
+      }
     }
   }
 

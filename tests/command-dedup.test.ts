@@ -1,10 +1,14 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { getBuilding } from '@/sim/balance.js';
 import { stateHash } from '@/sim/hash.js';
 import { replay, runSimulation } from '@/sim/replay.js';
 import { newExtendedState } from '@/sim/state.js';
 import { step } from '@/sim/step.js';
 import { snapshotBalances } from '@/sim/invariants.js';
+import { resetOrisPolicy, setOrisPolicy } from '@/sim/npc/oris.js';
+
+beforeEach(() => setOrisPolicy({ act: () => ({ type: 'wait' }) }));
+afterEach(() => resetOrisPolicy());
 
 const BUILDING_ID = 'nong_tra_lua';
 const BUILD_COST = getBuilding(BUILDING_ID).build_cost;

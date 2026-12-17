@@ -1,7 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { BALANCE } from '@/sim/balance.js';
 import { newExtendedState } from '@/sim/state.js';
 import { step } from '@/sim/step.js';
+import { resetOrisPolicy, setOrisPolicy } from '@/sim/npc/oris.js';
+
+beforeEach(() => setOrisPolicy({ act: () => ({ type: 'wait' }) }));
+afterEach(() => resetOrisPolicy());
 
 function makeState(seed: number) {
   const state = newExtendedState(seed);

@@ -12,9 +12,11 @@ describe('slippage', () => {
   const display = 20;
 
   it('uses the one-unit reference floor for both quotes when stock reference is zero', () => {
-    const context = { port: 'oris' as const, item: 'banh_mi' as const, stock: 0, sRef: 0, display };
+    const context = { port: 'oris' as const, item: 'banh_mi' as const, stock: 10, sRef: 0, display };
     const sell = sellPrice(context, 1, 0);
     const buy = buyPrice(context, 1, 0);
+    expect(sell.newStock).toBe(11);
+    expect(buy.newStock).toBe(9);
     expect(sell.unitPrice).toBeCloseTo(display * (1 - BALANCE.spread) * 0.75);
     expect(buy.unitPrice).toBeCloseTo(display * (1 + BALANCE.spread) * 1.25);
     expect(orderingInvariance(context, 3, [1, 2]).equal).toBe(true);
@@ -23,16 +25,28 @@ describe('slippage', () => {
   it('resets all port and item counters before actions at each slippage boundary', () => {
     const initial = newExtendedState(42);
     initial.tick = BALANCE.slippage_window_ticks - 2;
-    initial.slippageWindow = { 'home:ca': 3, 'oris:banh_mi': 5 };
+    initial.slippageWindow = {
+      'home:ca': 3,
+      'oris:banh_mi': 5,
+      'oris:banh_mi:buy': 7,
+    };
     const before = step(initial, []).state;
     expect(before.slippageWindow).toEqual(initial.slippageWindow);
 
     const trade: StepFn = ({ state }) => {
-      expect(state.slippageWindow).toEqual({ 'home:ca': 0, 'oris:banh_mi': 0 });
+      expect(state.slippageWindow).toEqual({
+        'home:ca': 0,
+        'oris:banh_mi': 0,
+        'oris:banh_mi:buy': 0,
+      });
       state.slippageWindow['oris:banh_mi'] += 1;
     };
     const boundary = step(before, [], [DEFAULT_STEPS[0], trade, ...DEFAULT_STEPS.slice(1)]).state;
-    expect(boundary.slippageWindow).toEqual({ 'home:ca': 0, 'oris:banh_mi': 1 });
+    expect(boundary.slippageWindow).toEqual({
+      'home:ca': 0,
+      'oris:banh_mi': 1,
+      'oris:banh_mi:buy': 0,
+    });
     expect(step(boundary, []).state.slippageWindow).toEqual(boundary.slippageWindow);
   });
 
@@ -46,7 +60,7 @@ describe('slippage', () => {
     };
     const result = orderingInvariance(ctx, 100, [30, 30, 40]);
     expect(result.equal).toBe(true);
-    expect(result.whole).toBeCloseTo(result.split, 0);
+    expect(result.whole).toBe(result.split);
   });
 
   it('slippage decreases as Q increases', () => {

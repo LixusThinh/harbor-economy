@@ -176,3 +176,80 @@ Entry format:
 - Affected test/assertion (if any): none; new `tests/bankruptcy.test.ts`.
 - Interim ruling used in code: A tick is broke when gold is below one worker's wage per tick. `lose_conditions.bankrupt_ticks` consecutive broke ticks end the sweep run as bankrupt.
 - Status: OPEN
+
+## 2026-12-16 T5 - Integer-mg rounding for cumulative trades
+- GDD section: §3.3: `**Tính chất tích phân:** nếu chia một lệnh bán lớn thành nhiều lệnh nhỏ, tổng tiền nhận bằng lệnh bán một cục (tích phân là cộng dồn). **Chia lệnh không được rẻ hơn bán cục.**`
+- Problem: The GDD requires exact cumulative order invariance but does not define how fractional milli-gold is rounded between orders.
+- Evidence: T5 regression `tests/oris-trade.test.ts` compares whole and split sells/buys within one tick exactly; GDD v0.5 does not specify how fractional milli-gold is assigned to individual orders.
+- Affected test/assertion (if any): `tests/slippage.test.ts` sell whole/split used `toBeCloseTo(..., 0)`; changed to exact `toBe` under the requested integer-mg rule.
+- Interim ruling used in code: At fixed `P_display`, cumulative sell proceeds are `floor(F_sell(Q+q))-floor(F_sell(Q))`; cumulative buy cost is `ceil(F_buy(Q+q))-ceil(F_buy(Q))`. Sell and buy use separate per-port/item window counters (`oris:<item>` and `oris:<item>:buy`) so each side's volume is tracked independently.
+- Status: OPEN
+
+## 2026-12-16 T5 - Oris treasury spend fraction
+- GDD section: §4.5: `Ngân sách của Oris: ngân khố thành phố (100,000 vàng khởi đầu), được nạp lại từ thuế dân cư mỗi ngày game.`
+- Problem: The GDD sets the treasury source but does not bound how much the market maker may spend in one tick.
+- Evidence: T5 requires deterministic market-maker sizing and explicitly specifies a maximum fraction.
+- Affected test/assertion (if any): none.
+- Interim ruling used in code: `MARKET_MAKER_MAX_TREASURY_SPEND_PER_TICK = 0.1`; default buy-policy actions may use at most 10% of current treasury per tick. The validator independently clamps against available treasury.
+- Status: OPEN
+
+## 2026-12-16 T5 - Ship profitability cargo threshold and Oris sale action
+- GDD section: §6: `**Kết luận:** chuyến tàu khứ hồi 600 ticks tại giá gốc có lãi ≥ 20% với tải 50, sau khi tính phí giữ tàu và chi phí sản xuất.`; §3.3: `**Bán cho cảng:**`; §1: `11–14 | Bán hàng, xem giá & trust, nhận hợp đồng đầu tiên từ Oris.`
+- Problem: The GDD gives a 50-unit profitable cargo example but does not define the bot's minimum profitable load.
+- Evidence: T5 replaces the hardcoded 40-unit bot threshold with a named fraction of configured ship capacity.
+- Affected test/assertion (if any): `tests/bot-ship.test.ts` previously expected `SEND_SHIP_HOME` immediately at Oris with cargo; changed to require a `SELL_AT_ORIS` action first per the new trade command flow.
+- Interim ruling used in code: Bot minimum cargo is `floor(obs.playerShipCapacity * SHIP_MIN_CARGO_RATIO)` with `SHIP_MIN_CARGO_RATIO = 0.8` (`SHIP_MIN_CARGO = 40` at default capacity 50). Home bread reserve is `max(ceil(demand * lo_banh.cycle_ticks * SHIP_SAFETY_CYCLES), max(0, demand - staffedBreadRate) * round_trip_ticks)` with `SHIP_SAFETY_CYCLES = 6` (180 ticks when staffed, falling back to full 600-tick drain when unstaffed so home transition shortages never increase).
+- Status: OPEN
+
+## 2026-12-16 T5 correction - Market maker uses Oris stock with mean-reverting direction
+- GDD section: §4.5: `nếu S[c][g] > 2 × S_ref[c][g]:   Oris mua vào ở P_min (giá sàn)` and `nếu S[c][g] < 0.5 × S_ref[c][g]: Oris bán ra ở P_max (giá trần)`; §R6 interim ruling defines Oris stock and its market-maker inventory cap.
+- Problem: The literal §4.5 buy/sell directions only make economic sense if `S` is the player's home stock. Under the T5 privacy ruling the Oris policy observes only Oris stock, so those directions would buy when Oris is already glutted and sell when it is scarce.
+- Evidence: T5 correction, 2026-12-16: policy observation must not expose player inventory; the market maker now monitors `npcs[oris].inventory`.
+- Affected test/assertion (if any): `tests/oris-market-maker.test.ts`: old observation `obs.homeStock.banh_mi` and assertions `expect(result.state.player.inventory.banh_mi).toBeLessThan(100)`, `expect(result.state.city.inventory.banh_mi).toBeGreaterThan(200)`, and `expect(result.state.city.inventory.banh_mi).toBe(2)` (market-maker trades home/player inventory) -> new privacy assertion omitting private fields and assertions for Oris stock / ship-cargo transfers in the mean-reverting directions; `tests/oris-trade.test.ts`: Oris cap assertion source `city.inventory` -> `npcs[oris].inventory`.
+- Interim ruling used in code: Under the observation-privacy ruling, buy from docked ship cargo when Oris stock is below `0.5 × S_ref_oris`, and sell Oris stock to docked ship space when it is above `2 × S_ref_oris`. All fills are clamped by the sim validator.
+- Status: REJECTED (by owner) — Owner quyết định giữ đúng chiều GDD §4.5 (MUA khi `S > 2 × S_ref`, BÁN khi `S < 0.5 × S_ref`), không đảo chiều vì lý do kinh tế; market maker tuyệt đối không tự giao dịch với tàu hoặc kho người chơi. Các assertion bị đảo trong `tests/oris-market-maker.test.ts` đã được khôi phục về đúng chiều GDD §4.5.
+
+## 2026-12-16 T5 - Đối tác giao dịch của market maker chưa định nghĩa
+- GDD section: §4.5: `nếu S[c][g] > 2 × S_ref[c][g]:   Oris mua vào ở P_min (giá sàn)`, `nếu S[c][g] < 0.5 × S_ref[c][g]: Oris bán ra ở P_max (giá strop)`, và `Ngân sách của Oris: ngân khố thành phố (100,000 vàng khởi đầu), được nạp lại từ thuế dân cư mỗi ngày game.`; §R6 (phán quyết chủ dự án: phía bán chỉ bán từ kho Oris, không tạo hàng/vàng từ hư không).
+- Problem: gap — GDD §4.5 quy định điều kiện kích hoạt của market maker (`S > 2 × S_ref` mua ở `P_min`, `S < 0.5 × S_ref` bán ở `P_max`) nhưng không định nghĩa đối tác giao dịch của market maker; trong slice không có AI đối tác nào ngoài người chơi, R6 cấm tạo hàng/vàng từ hư không, và phán quyết chủ dự án cấm market maker tự khởi xướng giao dịch với người chơi/tàu/kho người chơi.
+- Evidence: T5 patch review & `tests/oris-patch-regression.test.ts` (P1a–P1d).
+- Affected test/assertion (if any):
+  - `tests/oris-market-maker.test.ts:61`: `expect(actionBefore).toEqual({ type: 'market_maker_buy', item: 'banh_mi', qty: expectedQty })` -> `expect(actionBefore).toEqual({ type: 'market_maker_sell', item: 'banh_mi', qty: expectedQty })` (với `expectedQty = Math.min(Math.ceil(sell_trigger_ratio * sRef - orisBread), orisBread)` đúng chiều §4.5).
+  - `tests/oris-market-maker.test.ts:78-102`: test cũ `'buys scarce Oris stock from docked ship cargo and clamps by treasury/cargo'` (assert `oris.inventory.banh_mi === 201`, `ship.cargo.banh_mi === 1`, `city.gold === 92_000`, `player.gold === BALANCE.start_gold + 8_000`, và bút toán `market_maker_buy` với tàu/người chơi) -> khôi phục theo §4.5 & phán quyết owner: kiểm tra `DefaultOrisPolicy.act` trả `market_maker_buy` khi `S > buy_trigger_ratio * S_ref` bị chặn bởi `MARKET_MAKER_MAX_TREASURY_SPEND_PER_TICK` ở `m_min * p_base`, và `step()` không thực hiện bất kỳ chuyển hàng/vàng tự động nào với tàu/người chơi kể cả khi tàu cập cảng Oris và policy được tiêm trả về `market_maker_buy`.
+  - `tests/oris-market-maker.test.ts:104-124`: test cũ `'sells Oris oversupply only into docked ship space and clamps to player gold'` (assert `action` là `market_maker_sell` khi tồn kho dư `3_000`, `ship.cargo.banh_mi === capacity`, `after.inventory.banh_mi === 3_000 - capacity`, `player.gold < 5_000_000`, và bút toán `oris -> ship`) -> khôi phục theo §4.5 & phán quyết owner: kiểm tra `DefaultOrisPolicy.act` trả `market_maker_sell` khi `S < sell_trigger_ratio * S_ref` bị chặn theo tồn kho `orisStock` (và `wait` khi `orisStock === 0`), và `step()` không thực hiện bất kỳ chuyển hàng/vàng tự động nào với tàu/người chơi kể cả khi tàu cập cảng Oris với sức chứa trống và đủ vàng.
+- Interim ruling used in code: Market maker KHÔNG tự khởi xướng giao dịch; vai trò của nó chỉ hiện ở (i) policy trả về ý định đúng chiều §4.5 (phục vụ quan sát/ghi log T6) và (ii) giá/ngưỡng sàn-trần áp lên lệnh hợp lệ của người chơi (`SELL_AT_ORIS`, `BUY_AT_ORIS`) theo mô hình giá có sẵn. Không thêm nguồn hàng, nguồn vàng hay cơ chế mới.
+- Status: OPEN
+
+## 2026-12-16 T5 - Trust-price band sampling within a tick
+- GDD section: §3.3: `nếu chia một lệnh bán lớn thành nhiều lệnh nhỏ, tổng tiền nhận bằng lệnh bán một cục (tích phân là cộng dồn)`; §5.4: `[60, 80) | Thân thiết | −10% giá mua` and `[80, 100] | Liên minh | −15% giá mua`.
+- Problem: Gap. The cumulative-price invariant is defined at fixed `P_display` (`docs/GDD_ISSUES.md` T5 Integer-mg rounding), but neither the GDD nor balance data says whether a buy's trust-price modifier is sampled once per tick or re-evaluated after each command when trust changes during that tick.
+- Evidence: At Oris trust 59, buying 50 bread in one command costs 1,068,230 mg, while commands of 10 + 40 cost 982,480 mg: the first command raises trust across the 60 band boundary, and the next command receives the `-10%` modifier. `data/balance.json` defines the band modifiers; `src/sim/step.ts` reads the current trust band for each command.
+- Affected test/assertion (if any): T5 regression comparing whole and split buys across a trust-band boundary.
+- Interim ruling used in code: Owner ruling (2026-12-16): snapshot each instantiated NPC's trust-price modifier before processing commands. All trades in that tick, including queued commands, use the same applicable modifier. Trust changes apply immediately per event and affect pricing from the next tick. Slippage, inventory, treasury, cargo capacity, and daily trust caps still update per command. Snapshot only the required scalar modifiers in tick-local context; do not snapshot the full state or add persistent pricing state.
+- Status: RESOLVED (owner ruling)
+
+## 2026-12-17 ECON-FIX C3 — Fractional trade trust
+- GDD section: §5.2: `Giao dịch thành công | +1.0 mỗi 100 vàng | tính theo trị giá giao dịch thực`
+- Problem: The prior regression assertion assumed trust changes only in whole points, although the GDD calculates trade trust from actual transaction value.
+- Evidence: `tests/oris-trade.test.ts` sells one unit at Oris and previously asserted trust `0`; the actual 18,993-mg (18.993-gold) transaction now yields `0.18` trust.
+- Affected test/assertion (if any): `tests/oris-trade.test.ts`: trust after the successful non-dumping sale, `0` -> `0.18`.
+- Interim ruling used in code: Convert cumulative trade value to centi-trust using integer arithmetic, and store trust at two decimal places. This follows §5.2's transaction-value formula.
+- Status: OPEN
+
+## 2026-12-17 ECON-FIX C4 — Trust discount versus spread and round-trip pricing
+- GDD section: §3.3: `P_sell_unit(Q) = P_display × (1 - spread) × slippage_sell(Q_cum, Q_cum + Q)`; §5.4: `[60, 80) | Thân thiết | −10% giá mua` and `[80, 100] | Liên minh | −15% giá mua`.
+- Problem: The configured trust discounts make the buy-side trust multiplier cheaper than the sell-side spread floor, allowing same-port round-trip arbitrage. Enforcing no same-tick round-trip profit caps both discounts at the level implied by spread; the GDD does not say whether this cap is intended.
+- Evidence: With `spread=0.05`, the trust-modifier floor is `(1 - spread) / (1 + spread) - 1 = -0.095238095...`. Before the clamp, the trust/spread buy factor was `0.90 × 1.05 = 0.945` for Thân thiết and `0.85 × 1.05 = 0.8925` for Liên minh, while the sell factor was `0.95`. After the clamp, both buy factors are `0.95` before slippage and rounding.
+
+  | Band | Trust modifier before | Buy factor before | Sell factor | Effective modifier after | Buy factor after |
+  |---|---:|---:|---:|---:|---:|
+  | Thân thiết | -10% | 0.945 | 0.950 | -9.5238% | 0.950 |
+  | Liên minh | -15% | 0.8925 | 0.950 | -9.5238% | 0.950 |
+
+  Owner case: seed 805, tick 1, Oris bread inventory 200, player gold and city treasury 10,000,000 mg, trust 80, empty ship cargo, buy 40 then sell 40 in the same step. Before C4 this earned `25,527 mg` (buy `723,917`, sell `749,444`) and trust moved `80 -> 94`. After C4 it lost `21,112 mg` (buy `770,556`, sell `749,444`) and trust moved `80 -> 95.20`.
+- Affected test/assertion (if any): New `tests/oris-buy-sell-arbitrage.test.ts`; no old pricing assertion was changed.
+- Interim ruling used in code: Clamp only the buy trust modifier to `(1 - spread) / (1 + spread) - 1`; smaller discounts remain effective. This is the conservative no-arbitrage interpretation pending an owner decision.
+- Owner options: increase spread; change trust-band modifiers; or define a separate cost-basis/round-trip rule. No option is selected here.
+- Additional measured issue, not patched: Buying 40 bread at tick 1 and selling after `k` ticks remained profitable because `P_display` changes after the purchase. Before C4 / after C4 net gold changes were `k=1: +83,817 / +37,178 mg`, `k=10: +405,775 / +359,136 mg`, and `k=300: +668,594 / +621,955 mg`. This is a separate cross-tick price movement effect.
+- Additional measured issue, not patched: Six same-tick buy-40/sell-40 cycles at trust 60 cost `734,002 mg` before C4 and `760,001 mg` after C4 while gaining the available `40` trust (trust `60 -> 100`). At trust 80 the same cycles cost `461,002 mg` before and `760,001 mg` after, gaining `20` trust before reaching the trust maximum. These results include cumulative slippage; they do not establish that the general wash-trading cost is zero.
+- Status: OPEN

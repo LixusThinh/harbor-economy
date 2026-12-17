@@ -1,90 +1,92 @@
-// src/sim/npc/oris.ts
-// Oris NPC: Governor. Market maker + contract giver.
-// Rule-based policy.
+// Oris market-maker policy. The policy sees only immutable observation data;
+// execution and all state mutation remain in the simulation.
 
 import type { ItemId } from '../balance';
-import { BALANCE, getItem } from '../balance';
+import { BALANCE, getCityLevel, getItem } from '../balance';
+import { MARKET_MAKER_MAX_TREASURY_SPEND_PER_TICK } from '../config';
+import type { ReadonlyState } from '../state';
+import { getDemand } from '../population';
 import { TrustResult, applyTrustChange } from '../trust';
 
 export interface OrisObservation {
   tick: number;
-  playerGold: number;
-  playerInventory: Record<ItemId, number>;
-  orisStock: Record<ItemId, number>;
-  prices: Record<ItemId, { display: number; stock: number; sRef: number }>;
-  trust: number;
-  activeContracts: any[];
-  day: number;
   orisGold: number;
+  orisStock: Record<ItemId, number>;
+  orisPrices: Record<ItemId, number>;
+  trust: number;
+  shipDockedAtOris: boolean;
 }
 
 export interface OrisAction {
-  type: 'offer_contract' | 'market_maker_buy' | 'market_maker_sell' | 'wait';
+  type: 'market_maker_buy' | 'market_maker_sell' | 'wait';
   item?: ItemId;
-  quantity?: number;
-  pricePerUnit?: number;
-  deadlineTick?: number;
+  qty?: number;
 }
 
-export function marketMakerCheck(
-  item: ItemId,
-  stock: number,
-  sRef: number,
-  _display: number,
-  orisGold: number
-): { action: 'buy' | 'sell' | 'wait'; qty: number; price: number } | null {
-  const { buy_trigger_ratio, sell_trigger_ratio } = BALANCE.market_maker;
-  const ratio = stock / Math.max(sRef, 1);
-
-  if (ratio > buy_trigger_ratio) {
-    // Oris buys at P_min (price floor)
-    const pBase = getItem(item).p_base;
-    const m = 0.4; // m_min
-    const buyPrice = pBase * m;
-    const qty = Math.floor(orisGold / buyPrice);
-    if (qty > 0) return { action: 'buy', qty, price: buyPrice };
-  }
-
-  if (ratio < sell_trigger_ratio) {
-    // Oris sells at P_max (price ceiling)
-    const pBase = getItem(item).p_base;
-    const m = 2.0; // m_max
-    const sellPrice = pBase * m;
-    const needed = Math.ceil((sRef * 0.5 - stock) / 1);
-    if (needed > 0) return { action: 'sell', qty: needed, price: sellPrice };
-  }
-
-  return null;
+export interface OrisPolicy {
+  act(obs: OrisObservation): OrisAction;
 }
 
-export function decideOrisAction(obs: OrisObservation): OrisAction {
-  // Market maker for consumables
-  for (const item of BALANCE.consumable_items) {
-    const p = obs.prices[item];
-    if (!p) continue;
-    const mm = marketMakerCheck(item, p.stock, p.sRef, p.display, obs.orisGold);
-    if (mm) {
-      return {
-        type: mm.action === 'buy' ? 'market_maker_buy' : 'market_maker_sell',
-        item,
-        quantity: mm.qty,
-        pricePerUnit: mm.price,
-      };
+/** Build the policy view from Oris-public state only. */
+export function buildOrisObservation(state: ReadonlyState): OrisObservation {
+  const oris = state.npcs.find((npc) => npc.id === 'oris')!;
+  return {
+    tick: state.tick,
+    orisGold: state.city.gold,
+    orisStock: { ...oris.inventory },
+    orisPrices: Object.fromEntries(BALANCE.items.map((item) => [
+      item.id,
+      state.orisPrices[item.id]?.display ?? item.p_base,
+    ])) as Record<ItemId, number>,
+    trust: oris.trust,
+    shipDockedAtOris: state.player.ship.atOris && state.player.ship.ticksToArrival === 0,
+  };
+}
+
+export class DefaultOrisPolicy implements OrisPolicy {
+  act(obs: OrisObservation): OrisAction {
+    const { buy_trigger_ratio, sell_trigger_ratio } = BALANCE.market_maker;
+    const orisPop = getCityLevel(1).pop;
+    for (const item of BALANCE.consumable_items) {
+      const def = getItem(item);
+      const sRef = def.demand_baseline > 0
+        ? getDemand(item, orisPop) * BALANCE.day_ticks
+        : def.default_sref;
+      // With no reference demand there is no defined surplus/shortage trigger.
+      if (sRef <= 0) continue;
+      const orisStock = obs.orisStock[item] || 0;
+      if (orisStock > buy_trigger_ratio * sRef) {
+        const excess = Math.ceil(orisStock - buy_trigger_ratio * sRef);
+        const pMin = BALANCE.m_min * def.p_base;
+        const affordable = pMin > 0
+          ? Math.floor((obs.orisGold * MARKET_MAKER_MAX_TREASURY_SPEND_PER_TICK) / pMin)
+          : 0;
+        const qty = Math.min(excess, affordable);
+        if (qty >= 1) return { type: 'market_maker_buy', item, qty };
+      }
+      if (orisStock < sell_trigger_ratio * sRef) {
+        const deficit = Math.ceil(sell_trigger_ratio * sRef - orisStock);
+        const qty = Math.min(deficit, orisStock);
+        if (qty >= 1) return { type: 'market_maker_sell', item, qty };
+      }
     }
+    return { type: 'wait' };
   }
+}
 
-  // Offer contract if trust >= 0 and no active contract
-  if (obs.trust >= 0 && obs.activeContracts.length === 0) {
-    return {
-      type: 'offer_contract',
-      item: 'banh_mi',
-      quantity: 50,
-      pricePerUnit: 20,
-      deadlineTick: obs.tick + 3600 * 7, // 1 week
-    };
-  }
+const defaultPolicy: OrisPolicy = new DefaultOrisPolicy();
+let activePolicy: OrisPolicy = defaultPolicy;
 
-  return { type: 'wait' };
+export function setOrisPolicy(policy: OrisPolicy): void {
+  activePolicy = policy;
+}
+
+export function getOrisPolicy(): OrisPolicy {
+  return activePolicy;
+}
+
+export function resetOrisPolicy(): void {
+  activePolicy = defaultPolicy;
 }
 
 export function applyOrisContractReward(
@@ -95,4 +97,3 @@ export function applyOrisContractReward(
   const delta = completed ? BALANCE.trust.contract_complete : -BALANCE.trust.break_contract;
   return applyTrustChange('oris', trust, delta, dayChangeSoFar);
 }
-

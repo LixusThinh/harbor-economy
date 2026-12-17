@@ -6,7 +6,7 @@
 
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { Action, ExtendedState, newExtendedState } from '../sim/state';
+import { Action, ExtendedState, ItemId, newExtendedState } from '../sim/state';
 import { step } from '../sim/step';
 import { stateHash } from '../sim/hash';
 import { BALANCE } from '../sim/balance';
@@ -51,7 +51,7 @@ function makeBot(kind: string): Policy {
   return new BuilderBot();
 }
 
-function obsFromState(state: ExtendedState): PolicyObservation {
+export function obsFromState(state: ExtendedState): PolicyObservation {
   const demands: Record<string, number> = {};
   for (const item of BALANCE.consumable_items) {
     const d = (state.city.population / 1000) *
@@ -78,9 +78,11 @@ function obsFromState(state: ExtendedState): PolicyObservation {
     playerShipCapacity: state.player.ship.capacity,
     playerShipAtHome: state.player.ship.atHome,
     playerShipAtOris: state.player.ship.atOris,
-    orisStock: state.player.inventory,
-    orisDisplayPrice: {} as Record<string, number>,
-    trust: 0,
+    orisStock: state.npcs.find((npc) => npc.id === 'oris')!.inventory,
+    orisDisplayPrice: Object.fromEntries(
+      Object.entries(state.orisPrices).map(([item, price]) => [item, price.display])
+    ) as Record<ItemId, number>,
+    trust: state.npcs.find((npc) => npc.id === 'oris')?.trust ?? 0,
     cityLevel: state.city.level,
     cityPop: state.city.population,
     demands,
@@ -252,6 +254,17 @@ export function runSweep(seeds: number, ticks: number, botKind: string): number 
   const finalPops: number[] = [];
   let bankruptCount = 0;
   const finalGolds: number[] = [];
+  const faucetTotals: number[] = [];
+  const sinkTotals: number[] = [];
+  const portSales: number[] = [];
+  const finalTrusts: number[] = [];
+  let totalDumpCount = 0;
+  let minOrisTreasury = Number.POSITIVE_INFINITY;
+  let maxOrisTreasury = Number.NEGATIVE_INFINITY;
+  let minOrisBread = Number.POSITIVE_INFINITY;
+  let maxOrisBread = Number.NEGATIVE_INFINITY;
+  let totalPortSale = 0;
+  let totalConsumerPayment = 0;
   let hadViolations = false;
 
   for (let s = 1; s <= seeds; s++) {
@@ -261,6 +274,10 @@ export function runSweep(seeds: number, ticks: number, botKind: string): number 
     let peakLevel = state.city.level;
     const startPop = state.city.population;
     let brokeTicks = 0;
+    minOrisTreasury = Math.min(minOrisTreasury, state.city.gold);
+    maxOrisTreasury = Math.max(maxOrisTreasury, state.city.gold);
+    minOrisBread = Math.min(minOrisBread, state.npcs.find((npc) => npc.id === 'oris')!.inventory.banh_mi || 0);
+    maxOrisBread = Math.max(maxOrisBread, state.npcs.find((npc) => npc.id === 'oris')!.inventory.banh_mi || 0);
 
     for (let t = 0; t < ticks; t++) {
       const action = bot.act(obsFromState(state));
@@ -275,6 +292,10 @@ export function runSweep(seeds: number, ticks: number, botKind: string): number 
         amount: action.amount,
       } as Action]);
       state = result.state;
+      minOrisTreasury = Math.min(minOrisTreasury, state.city.gold);
+      maxOrisTreasury = Math.max(maxOrisTreasury, state.city.gold);
+      minOrisBread = Math.min(minOrisBread, state.npcs.find((npc) => npc.id === 'oris')!.inventory.banh_mi || 0);
+      maxOrisBread = Math.max(maxOrisBread, state.npcs.find((npc) => npc.id === 'oris')!.inventory.banh_mi || 0);
 
       brokeTicks = nextBrokeTicks(brokeTicks, state.player.gold);
       if (isBankrupt(brokeTicks)) {
@@ -299,18 +320,46 @@ export function runSweep(seeds: number, ticks: number, botKind: string): number 
     peakLevels[peakLevel - 1]++;
     finalPops.push(state.city.population);
     finalGolds.push(state.player.gold);
+    faucetTotals.push(state.player.faucetTotal);
+    sinkTotals.push(state.player.sinkTotal);
+    portSales.push(state.player.portSaleRevenue);
+    finalTrusts.push(state.npcs.find((npc) => npc.id === 'oris')?.trust ?? 0);
+    totalDumpCount += state.city.dumpCount;
+    totalPortSale += state.player.portSaleRevenue;
+    totalConsumerPayment += state.player.faucetTotal;
   }
 
-  finalGolds.sort((a, b) => a - b);
-  finalPops.sort((a, b) => a - b);
-  const medianGold = finalGolds[Math.floor(finalGolds.length / 2)];
+  const median = (values: number[]): number => {
+    values.sort((a, b) => a - b);
+    return values[Math.floor(values.length / 2)] ?? 0;
+  };
+  const medianGold = median(finalGolds);
+  const medianPop = median(finalPops);
+  const medianFaucet = median(faucetTotals);
+  const medianSink = median(sinkTotals);
+  const medianPortSale = median(portSales);
+  const medianTrust = median(finalTrusts);
   console.log(`# Sweep results (seeds=${seeds}, ticks=${ticks}, bot=${botKind}):`);
   console.log(`# Cap 4 reached: ${cap4Count}/${seeds} (${((cap4Count / seeds) * 100).toFixed(1)}%)`);
   console.log(`# Grew: ${grewCount}/${seeds}`);
   console.log(`# Highest level reached: ${peakLevels.map((n, i) => `L${i + 1}=${n}`).join(' ')}`);
-  console.log(`# Median final pop: ${finalPops[Math.floor(finalPops.length / 2)]}`);
+  console.log(`# Reached level 2/3/4: ${[2, 3, 4].map((level) => {
+    const count = peakLevels.slice(level - 1).reduce((sum, n) => sum + n, 0);
+    return `L${level}=${count}/${seeds} (${((count / seeds) * 100).toFixed(1)}%)`;
+  }).join(' ')}`);
+  console.log(`# Median final pop: ${medianPop}`);
   console.log(`# Bankrupt: ${bankruptCount}/${seeds}`);
+  console.log(`# Bankrupt rate: ${((bankruptCount / seeds) * 100).toFixed(1)}%`);
   console.log(`# Median gold at tick ${ticks}: ${toGold(medianGold)}`);
+  console.log(`# Median faucet/sink totals: ${toGold(medianFaucet)}/${toGold(medianSink)} gold`);
+  console.log(`# Median Oris port_sale revenue: ${toGold(medianPortSale)} gold`);
+  console.log(`# port_sale share of consumer_payment: ${totalConsumerPayment > 0
+    ? ((totalPortSale / totalConsumerPayment) * 100).toFixed(2)
+    : '0.00'}%`);
+  console.log(`# Dumping events: ${totalDumpCount}`);
+  console.log(`# Median final Oris trust: ${medianTrust}`);
+  console.log(`# Oris treasury range: ${toGold(minOrisTreasury)}..${toGold(maxOrisTreasury)} gold`);
+  console.log(`# Oris bread stock range: ${minOrisBread}..${maxOrisBread}`);
   return hadViolations ? 1 : 0;
 }
 

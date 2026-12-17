@@ -3,11 +3,11 @@
 // Pure function, no side effects.
 //
 // TICK ORDER (chốt, ghi trong docs/DECISIONS.md):
-//  1. Reset a new slippage window, then receive player/NPC actions
+//  1. Reset new-day trust and slippage windows, then receive player/NPC actions
 //  2. Production (all buildings)
-//  3. Ship movement / port arrival (route load/unload: placeholder, T5)
+//  3. Ship movement / port arrival
 //  4. Wages + consumption + faucet (economic step)
-//  5. Market maker (placeholder, T5) + cập nhật giá P_display
+//  5. Oris market maker + cập nhật giá P_display
 //  6. Bộ đếm dân / tăng cấp
 //  7. "Quên" trust khi qua ngày
 //  8. Metrics + invariant (T2)
@@ -16,11 +16,19 @@
 // Ledger (src/sim/ledger.ts). Event code receives a ReadonlyState so direct
 // assignment to conserved fields is a compile error.
 
-import type { ExtendedState, Action, ReadonlyState, ItemId, PriceState } from './state';
+import {
+  ensureStateDefaults,
+  type ExtendedState,
+  type Action,
+  type ReadonlyState,
+  type ItemId,
+  type PriceState,
+} from './state';
 import type { BuildingDef } from './balance';
-import { BALANCE, getItem, getBuilding, getCityLevel } from './balance';
-import { GOLD_SCALE } from './money';
+import { BALANCE, getItem, getBuilding, getCityLevel, getTrustBand } from './balance';
+import { GOLD_SCALE, toMg } from './money';
 import { isValidPrice, priceTarget, smoothPrice } from './market';
+import { buyPrice, sellPrice } from './trade';
 import {
   getDemand,
   getHouseholdConsumables,
@@ -30,6 +38,21 @@ import {
 import { applyTrustChange, applyDailyForget } from './trust';
 import { Ledger } from './ledger';
 import { checkInvariants, snapshotBalances } from './invariants';
+import {
+  buildOrisObservation,
+  getOrisPolicy,
+} from './npc/oris';
+
+const TRUST_GAIN_SCALE = 1_000_000;
+
+function getOrisPop(): number {
+  return getCityLevel(1).pop;
+}
+
+function addTrustDayChange(dayChange: number, delta: number): number {
+  const updatedCenti = Math.round(dayChange * 100) + Math.abs(Math.round(delta * 100));
+  return updatedCenti / 100;
+}
 
 export interface StepResult {
   state: ExtendedState;
@@ -49,6 +72,9 @@ export interface StepContext {
   scratch: {
     /** Raw input before JSON cloning can coerce a corrupt nonfinite price to null. */
     previousPrices: Readonly<Record<ItemId, PriceState>>;
+    previousOrisPrices: Readonly<Record<ItemId, PriceState>>;
+    /** Oris buy-price trust modifier sampled before this tick's commands. */
+    orisTrustPriceModifier: number;
     /** Set by step 4 (consumption), read by step 6 (population counters). */
     satisfied: boolean;
   };
@@ -79,16 +105,23 @@ export function step(
 
   // Deep copy state for immutability.
   const s = cloneState(state);
+  ensureStateDefaults(s);
   s.tick += 1;
 
   const ledger = new Ledger(s);
+  const oris = s.npcs.find((npc) => npc.id === 'oris');
 
   const ctx: StepContext = {
     state: s,
     actions,
     ledger,
     events,
-    scratch: { satisfied: true, previousPrices: state.prices },
+    scratch: {
+      satisfied: true,
+      previousPrices: state.prices,
+      previousOrisPrices: state.orisPrices,
+      orisTrustPriceModifier: getTrustBand(oris?.trust ?? BALANCE.trust.start)?.price_modifier ?? 0,
+    },
   };
 
   for (const runStep of steps) {
@@ -102,6 +135,10 @@ export function step(
 // STEP 1: Nhận hành động người chơi/NPC
 // ================================================================
 function applyCommands(ctx: StepContext): void {
+  const gameDay = Math.floor(ctx.state.tick / BALANCE.day_ticks);
+  if (gameDay !== ctx.state.lastDay) {
+    ctx.state.trustDayChange = {} as Record<string, number>;
+  }
   if (ctx.state.tick % BALANCE.slippage_window_ticks === 0) {
     for (const key of Object.keys(ctx.state.slippageWindow)) {
       ctx.state.slippageWindow[key] = 0;
@@ -229,6 +266,15 @@ function runConsumptionAndFaucet(ctx: StepContext): void {
     }
   }
 
+  const orisInventory = s.npcs.find((npc) => npc.id === 'oris')!.inventory;
+  const orisPop = getOrisPop();
+  const orisBread = orisInventory.banh_mi || 0;
+  const orisBreadDemand = getDemand('banh_mi', orisPop);
+  if (orisBread >= orisBreadDemand) {
+    const demandTenths = Math.round(getItem('banh_mi').demand_baseline * 10);
+    ctx.ledger.consumeStream(s.tick, 'oris', 'banh_mi', demandTenths, orisPop, 'consumption');
+  }
+
   // Step 6 needs this tick's satisfaction.
   ctx.scratch.satisfied = satisfied;
 }
@@ -267,10 +313,11 @@ function payWages(ctx: StepContext): void {
 }
 
 // ================================================================
-// STEP 5: Market maker (placeholder, T5) + Cập nhật giá P_display
+// STEP 5: Oris market maker + Cập nhật giá P_display
 // ================================================================
 function runMarketMakerAndPrices(ctx: StepContext): void {
   const s = ctx.state;
+  runOrisMarketMaker(ctx);
 
   for (const item of BALANCE.items) {
     const itemId = item.id;
@@ -296,7 +343,43 @@ function runMarketMakerAndPrices(ctx: StepContext): void {
     // The invariant reports corrupt raw input. Keep the computed display usable.
     const previous = isValidPrice(existing.display) ? existing.display : item.p_base;
     existing.display = smoothPrice(previous, target);
+
+    const orisSRef = item.demand_baseline > 0
+      ? getDemand(itemId, getOrisPop()) * BALANCE.day_ticks
+      : item.default_sref;
+    const orisStock = s.npcs.find((npc) => npc.id === 'oris')!.inventory[itemId] || 0;
+    const orisTarget = priceTarget(item.p_base, orisStock, orisSRef);
+    let orisExisting = s.orisPrices[itemId];
+    if (!orisExisting) {
+      orisExisting = { item: itemId, stock: orisStock, sRef: orisSRef, display: item.p_base };
+      s.orisPrices[itemId] = orisExisting;
+    }
+    orisExisting.stock = orisStock;
+    orisExisting.sRef = orisSRef;
+    const previousOris = isValidPrice(orisExisting.display) ? orisExisting.display : item.p_base;
+    orisExisting.display = smoothPrice(previousOris, orisTarget);
   }
+}
+
+function runOrisMarketMaker(ctx: StepContext): void {
+  const s = ctx.state;
+  const obs = buildOrisObservation(s);
+  const action = getOrisPolicy().act(obs);
+  if (action.type === 'wait') return;
+  const itemId = action.item;
+  const requested = action.qty;
+  if ((action.type !== 'market_maker_buy' && action.type !== 'market_maker_sell') ||
+      !itemId || !Number.isSafeInteger(requested) || requested! <= 0 ||
+      !BALANCE.consumable_items.includes(itemId)) {
+    ctx.events.push(`Tu choi market maker action khong hop le o tick ${s.tick}`);
+    return;
+  }
+  // Interim ruling (docs/GDD_ISSUES.md — "Đối tác giao dịch của market maker chưa định nghĩa"):
+  // GDD §4.5 defines no counterparty for market-maker trades, R6 forbids creating goods/gold
+  // from thin air, and owner decision forbids unsolicited trades with the player, ship, or
+  // player inventory. Market maker does not initiate autonomous transfers; its role is limited
+  // to (i) returning §4.5 intent from DefaultOrisPolicy for observation/logging (T6) and
+  // (ii) floor/ceiling pricing applied to explicit player commands (SELL_AT_ORIS, BUY_AT_ORIS).
 }
 
 // ================================================================
@@ -336,11 +419,24 @@ function runTrustDailyForget(ctx: StepContext): void {
   const s = ctx.state;
   const day = Math.floor(s.tick / BALANCE.day_ticks);
   if (day !== s.lastDay) {
+    const taxGoldPerPop = BALANCE.tax.resident_per_day_per_pop / GOLD_SCALE;
+    const residentTaxMg = Math.round(getOrisPop() * toMg(taxGoldPerPop));
+    if (residentTaxMg > 0) {
+      ctx.ledger.faucet(s.tick, 'oris_treasury', residentTaxMg, 'resident_tax');
+    }
     for (const npc of s.npcs) {
-      npc.trust = applyDailyForget(npc.trust);
+      if (s.tick - npc.lastInteractionTick >=
+          BALANCE.trust.decay_if_no_interaction_days * BALANCE.day_ticks) {
+        const oldTrust = npc.trust;
+        npc.trust = applyDailyForget(npc.trust);
+        if (npc.trust !== oldTrust) {
+          const message = `Trust ${npc.id}: tick=${s.tick} ${oldTrust}->${npc.trust} (daily_forget)`;
+          s.eventLog.push(message);
+          ctx.events.push(message);
+        }
+      }
     }
     s.lastDay = day;
-    s.trustDayChange = {} as Record<string, number>;
     ctx.events.push(`Ngay moi ${day} o tick ${s.tick}`);
   }
 }
@@ -372,6 +468,8 @@ function runMetricsAndInvariants(ctx: StepContext): void {
     playerWorkerCount: s.player.workerCount,
     prices: s.prices,
     previousPrices: ctx.scratch.previousPrices,
+    orisPrices: s.orisPrices,
+    previousOrisPrices: ctx.scratch.previousOrisPrices,
   });
   if (violations.length > 0) {
     for (const v of violations) s.invariantViolations.push(v);
@@ -500,6 +598,12 @@ function applyAction(ctx: StepContext, action: Action, commandId: number): void 
       break;
     }
     case 'LOAD_SHIP': {
+      if (!s.player.ship.atHome || s.player.ship.ticksToArrival !== 0) {
+        const msg = `Tu choi LOAD_SHIP o tick ${s.tick}: tau khong o cang nha`;
+        s.eventLog.push(msg);
+        events.push(msg);
+        break;
+      }
       const item = action.item!;
       const qty = action.qty!;
       if ((s.player.inventory[item] || 0) >= qty && shipFreeSpace(s.player.ship) >= qty) {
@@ -508,6 +612,12 @@ function applyAction(ctx: StepContext, action: Action, commandId: number): void 
       break;
     }
     case 'UNLOAD_SHIP': {
+      if (!s.player.ship.atHome || s.player.ship.ticksToArrival !== 0) {
+        const msg = `Tu choi UNLOAD_SHIP o tick ${s.tick}: tau khong o cang nha`;
+        s.eventLog.push(msg);
+        events.push(msg);
+        break;
+      }
       const cap = getCityLevel(s.city.level).cap_per_good;
       for (const [item, qty] of Object.entries(s.player.ship.cargo) as [ItemId, number][]) {
         if (qty <= 0) continue;
@@ -519,6 +629,10 @@ function applyAction(ctx: StepContext, action: Action, commandId: number): void 
       }
       break;
     }
+    case 'SELL_AT_ORIS':
+    case 'BUY_AT_ORIS':
+      applyOrisTrade(ctx, action, commandId);
+      break;
     case 'SEND_SHIP_TO_ORIS': {
       const ship = s.player.ship;
       if (ship.atHome && ship.ticksToArrival === 0) {
@@ -536,11 +650,7 @@ function applyAction(ctx: StepContext, action: Action, commandId: number): void 
       break;
     }
     case 'GIFT': {
-      const npc = s.npcs.find((n) => n.id === action.npcId);
-      if (npc) {
-        const res = applyTrustChange(npc.id, npc.trust, 5, 0);
-        npc.trust = res.newTrust;
-      }
+      applyGift(ctx, action, commandId);
       break;
     }
     case 'REPAY_LOAN':
@@ -549,11 +659,343 @@ function applyAction(ctx: StepContext, action: Action, commandId: number): void 
   }
 }
 
+function applyGift(ctx: StepContext, action: Action, commandId: number): void {
+  const s = ctx.state;
+  const reject = (reason: string): void => {
+    const message = `Tu choi GIFT o tick ${s.tick}: ${reason}`;
+    s.eventLog.push(message);
+    ctx.events.push(message);
+  };
+  const npc = s.npcs.find((candidate) => candidate.id === action.npcId);
+  if (!npc) {
+    reject('khong tim thay NPC');
+    return;
+  }
+  const item = action.item;
+  if (!item || !BALANCE.items.some((definition) => definition.id === item)) {
+    reject('mat hang khong hop le');
+    return;
+  }
+  const qty = action.qty;
+  if (!Number.isSafeInteger(qty) || qty! <= 0) {
+    reject('so luong khong hop le');
+    return;
+  }
+  if (npc.id !== 'oris') {
+    reject('khong co tai khoan kho hang duoc ho tro');
+    return;
+  }
+  if ((s.player.inventory[item] || 0) < qty!) {
+    reject('khong du hang trong kho nguoi choi');
+    return;
+  }
+  if ((npc.inventory[item] || 0) + qty! > getCityLevel(1).cap_per_good) {
+    reject('kho NPC da day');
+    return;
+  }
+  const gameDay = Math.floor(s.tick / BALANCE.day_ticks);
+  if (s.giftedNpcDay[npc.id] === gameDay) {
+    reject('NPC da nhan qua trong ngay game nay');
+    return;
+  }
+
+  ctx.ledger.transferItem(s.tick, item, 'player', 'oris', qty!);
+  const dayChange = s.trustDayChange[npc.id] || 0;
+  const result = applyTrustChange(
+    npc.id,
+    npc.trust,
+    BALANCE.trust.gift,
+    dayChange
+  );
+  npc.trust = result.newTrust;
+  npc.lastInteractionTick = s.tick;
+  s.trustDayChange[npc.id] = addTrustDayChange(dayChange, result.delta);
+  s.giftedNpcDay[npc.id] = gameDay;
+
+  const giftMessage = `Gift ${npc.id}: cmd=${commandId} tick=${s.tick} item=${item} qty=${qty}`;
+  s.eventLog.push(giftMessage);
+  ctx.events.push(giftMessage);
+  if (result.delta !== 0) {
+    const trustMessage = `Trust ${npc.id}: cmd=${commandId} tick=${s.tick} delta=${result.delta} ${result.oldTrust}->${result.newTrust} (gift)`;
+    s.eventLog.push(trustMessage);
+    ctx.events.push(trustMessage);
+  }
+}
+
+function applyOrisTrade(ctx: StepContext, action: Action, commandId: number): void {
+  const s = ctx.state;
+  const ship = s.player.ship;
+  const item = action.item;
+  const requested = action.qty;
+  const isSell = action.type === 'SELL_AT_ORIS';
+  const verb = isSell ? 'SELL_AT_ORIS' : 'BUY_AT_ORIS';
+  const reject = (reason: string): void => {
+    const message = `Tu choi ${verb} o tick ${s.tick}: ${reason}`;
+    s.eventLog.push(message);
+    ctx.events.push(message);
+  };
+  if (!ship.atOris || ship.ticksToArrival !== 0) {
+    reject('tau khong o Oris');
+    return;
+  }
+  if (!item || !Number.isSafeInteger(requested) || requested! <= 0) {
+    reject('so luong khong hop le');
+    return;
+  }
+  const itemDef = getItem(item);
+  const orisInventory = s.npcs.find((npc) => npc.id === 'oris')?.inventory;
+  if (!orisInventory) {
+    reject('khong tim thay kho Oris');
+    return;
+  }
+  const sRef = itemDef.demand_baseline > 0
+    ? getDemand(item, getOrisPop()) * BALANCE.day_ticks
+    : itemDef.default_sref;
+  const display = s.orisPrices[item]?.display ?? itemDef.p_base;
+  const key = isSell ? `oris:${item}` : `oris:${item}:buy`;
+  const qBefore = s.slippageWindow[key] || 0;
+  const trustNpc = s.npcs.find((npc) => npc.id === 'oris');
+  if (!trustNpc) {
+    reject('khong tim thay trust Oris');
+    return;
+  }
+  if (!isSell && getTrustBand(trustNpc.trust)?.no_sell_any_port === true) {
+    reject('trust band no_sell_any_port');
+    return;
+  }
+  const trustModifier = isSell ? 0 : ctx.scratch.orisTrustPriceModifier;
+  const portContext = {
+    port: 'oris' as const,
+    item,
+    stock: orisInventory[item] || 0,
+    sRef,
+    display,
+  };
+
+  let maxQty = isSell
+    ? Math.min(
+      requested!,
+      ship.cargo[item] || 0,
+      getCityLevel(1).cap_per_good - (orisInventory[item] || 0)
+    )
+    : Math.min(
+      requested!,
+      orisInventory[item] || 0,
+      shipFreeSpace(ship)
+    );
+  const amountFor = (qty: number): number => {
+    return isSell
+      ? sellPrice(portContext, qty, qBefore).total
+      : buyPrice(portContext, qty, qBefore, trustModifier).total;
+  };
+
+  // Find the greatest fill whose complete-order cumulative price is affordable.
+  const budget = isSell ? s.city.gold : s.player.gold;
+  let low = 0;
+  let high = Math.max(0, maxQty);
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2);
+    if (amountFor(middle) <= budget) low = middle;
+    else high = middle - 1;
+  }
+  maxQty = low;
+  if (maxQty <= 0) {
+    const message = `Partial ${verb} o tick ${s.tick}: 0/${requested} ${item}`;
+    s.eventLog.push(message);
+    ctx.events.push(message);
+    return;
+  }
+
+  const amountMg = amountFor(maxQty);
+  ctx.ledger.transferItem(
+    s.tick,
+    item,
+    isSell ? 'ship' : 'oris',
+    isSell ? 'oris' : 'ship',
+    maxQty
+  );
+  ctx.ledger.internalTransfer(
+    s.tick,
+    isSell ? 'oris_treasury' : 'player',
+    isSell ? 'player' : 'oris_treasury',
+    amountMg,
+    isSell ? 'port_sale' : 'port_buy',
+    commandId,
+    item
+  );
+  s.slippageWindow[key] = qBefore + maxQty;
+  if (isSell) s.player.portSaleRevenue += amountMg;
+  else s.player.portBuySpend += amountMg;
+
+  const dumping = isSell && (qBefore + maxQty) / Math.max(sRef, 1) > 1;
+  if (dumping) s.city.dumpCount += 1;
+  let rawDelta: number;
+  if (dumping) {
+    rawDelta = -(BALANCE.trust.sell_dump_penalty_per_event
+      + Math.floor(amountMg / (500 * GOLD_SCALE))
+      * BALANCE.trust.sell_dump_penalty_per_500_gold);
+  } else {
+    const gainUnits = Math.round(BALANCE.trust.trade_gain_per_100_gold * TRUST_GAIN_SCALE);
+    const denom = GOLD_SCALE * TRUST_GAIN_SCALE;
+    const total = (s.trustTradeCarry.oris || 0) + amountMg * gainUnits;
+    const centiTrust = Math.floor(total / denom);
+    s.trustTradeCarry.oris = total % denom;
+    rawDelta = centiTrust / 100;
+  }
+  const dayChange = s.trustDayChange.oris || 0;
+  const result = applyTrustChange('oris', trustNpc.trust, rawDelta, dayChange);
+  trustNpc.trust = result.newTrust;
+  trustNpc.lastInteractionTick = s.tick;
+  s.trustDayChange.oris = addTrustDayChange(dayChange, result.delta);
+  if (result.delta !== 0) {
+    const reason = dumping ? 'dumping' : 'trade';
+    const message = `Trust oris: cmd=${commandId} tick=${s.tick} delta=${result.delta} ${result.oldTrust}->${result.newTrust} (${reason})`;
+    s.eventLog.push(message);
+    ctx.events.push(message);
+  }
+
+  if (maxQty < requested!) {
+    const message = `Partial ${verb} o tick ${s.tick}: ${maxQty}/${requested} ${item}`;
+    s.eventLog.push(message);
+    ctx.events.push(message);
+  }
+}
+
 function shipFreeSpace(ship: { cargo: Record<ItemId, number>; capacity: number }): number {
   const used = Object.values(ship.cargo).reduce((a, b) => a + b, 0);
   return ship.capacity - used;
 }
 
+const EXTENDED_STATE_FIELDS = {
+  tick: true,
+  seed: true,
+  rngState: true,
+  player: true,
+  city: true,
+  npcs: true,
+  prices: true,
+  orisPrices: true,
+  slippageWindow: true,
+  trustDayChange: true,
+  giftedNpcDay: true,
+  trustTradeCarry: true,
+  lastDay: true,
+  eventLog: true,
+  moneyRemainder: true,
+  itemDemandRemainder: true,
+  ledger: true,
+  nextCommandId: true,
+  appliedCommandIds: true,
+  invariantPeriod: true,
+  invariantCheckpoint: true,
+  invariantViolations: true,
+  contracts: true,
+  loan: true,
+  commandQueue: true,
+} satisfies Record<keyof ExtendedState, true>;
+
+const OMIT_JSON_VALUE = Symbol('omit-json-value');
+
+/**
+ * Copy JSON-compatible data with JSON.stringify/parse value semantics, without
+ * allocating an intermediate serialized string. Arrays normalize omitted
+ * values to null; omitted object members are skipped. `ancestors` tracks only
+ * the current traversal path, so shared references are copied independently as
+ * they are by a JSON round trip.
+ */
+function cloneJsonValue(
+  value: unknown,
+  ancestors: Set<object>,
+  arrayEntry: boolean,
+  key: string
+): unknown | typeof OMIT_JSON_VALUE {
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') {
+    return value;
+  }
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? (Object.is(value, -0) ? 0 : value) : null;
+  }
+  if (typeof value === 'undefined' || typeof value === 'function' || typeof value === 'symbol') {
+    return arrayEntry ? null : OMIT_JSON_VALUE;
+  }
+  if (typeof value === 'bigint') {
+    throw new TypeError('Do not know how to serialize a BigInt');
+  }
+
+  const toJSON: unknown = Reflect.get(value, 'toJSON');
+  if (typeof toJSON === 'function') {
+    const normalized: unknown = Reflect.apply(toJSON, value, [key]);
+    if (normalized !== value) {
+      return cloneJsonValue(normalized, ancestors, arrayEntry, key);
+    }
+  }
+  if (ancestors.has(value)) {
+    throw new TypeError('Converting circular structure to JSON');
+  }
+
+  ancestors.add(value);
+  try {
+    if (Array.isArray(value)) {
+      const cloned: unknown[] = new Array(value.length);
+      for (let index = 0; index < value.length; index++) {
+        const entry = cloneJsonValue(value[index], ancestors, true, String(index));
+        cloned[index] = entry === OMIT_JSON_VALUE ? null : entry;
+      }
+      return cloned;
+    }
+
+    const cloned: Record<string, unknown> = {};
+    for (const property of Object.keys(value)) {
+      const entry = cloneJsonValue(
+        Reflect.get(value, property),
+        ancestors,
+        false,
+        property
+      );
+      if (entry === OMIT_JSON_VALUE) continue;
+      if (property === '__proto__') {
+        Object.defineProperty(cloned, property, {
+          value: entry,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+      } else {
+        cloned[property] = entry;
+      }
+    }
+    return cloned;
+  } finally {
+    ancestors.delete(value);
+  }
+}
+
 function cloneState(s: ExtendedState): ExtendedState {
-  return JSON.parse(JSON.stringify(s));
+  // The mapped key list makes adding a new ExtendedState field a compile-time
+  // reminder to review this clone. The generic fallback still preserves extra
+  // runtime fields (including fields in legacy/future nested records).
+  const cloned: ExtendedState = { ...s };
+  const enumerableKeys = new Set(Object.keys(s));
+  const ancestors = new Set<object>();
+  const copyProperty = (key: string): void => {
+    const value = cloneJsonValue(Reflect.get(s, key), ancestors, false, key);
+    if (value === OMIT_JSON_VALUE) {
+      Reflect.deleteProperty(cloned, key);
+    } else {
+      Reflect.set(cloned, key, value);
+    }
+  };
+
+  for (const key of Object.keys(EXTENDED_STATE_FIELDS)) {
+    if (enumerableKeys.has(key)) copyProperty(key);
+  }
+  for (const key of enumerableKeys) {
+    if (!Object.hasOwn(EXTENDED_STATE_FIELDS, key)) copyProperty(key);
+  }
+  for (const symbol of Object.getOwnPropertySymbols(s)) {
+    if (Object.prototype.propertyIsEnumerable.call(s, symbol)) {
+      Reflect.deleteProperty(cloned, symbol);
+    }
+  }
+  return cloned;
 }
