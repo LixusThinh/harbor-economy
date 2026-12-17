@@ -16,7 +16,14 @@
 // Ledger (src/sim/ledger.ts). Event code receives a ReadonlyState so direct
 // assignment to conserved fields is a compile error.
 
-import type { ExtendedState, Action, ReadonlyState, ItemId, PriceState } from './state';
+import {
+  ensureStateDefaults,
+  type ExtendedState,
+  type Action,
+  type ReadonlyState,
+  type ItemId,
+  type PriceState,
+} from './state';
 import type { BuildingDef } from './balance';
 import { BALANCE, getItem, getBuilding, getCityLevel, getTrustBand } from './balance';
 import { GOLD_SCALE, toMg } from './money';
@@ -91,6 +98,7 @@ export function step(
 
   // Deep copy state for immutability.
   const s = cloneState(state);
+  ensureStateDefaults(s);
   s.tick += 1;
 
   const ledger = new Ledger(s);

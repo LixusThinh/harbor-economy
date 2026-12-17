@@ -217,6 +217,13 @@ export interface QueuedCommands {
   actions: Action[];
 }
 
+/** Fill required fields missing from serialized states created by older builds. */
+export function ensureStateDefaults(state: ExtendedState): ExtendedState {
+  state.trustDayChange ??= {} as Record<NPCId, number>;
+  state.giftedNpcDay ??= {} as Record<NPCId, number>;
+  return state;
+}
+
 export function newExtendedState(seed: number): ExtendedState {
   const level1Pop = getCityLevel(1).pop;
   const orisInventory = Object.fromEntries(BALANCE.items.map((item) => [
