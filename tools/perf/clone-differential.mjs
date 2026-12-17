@@ -1,6 +1,15 @@
 import { createRequire } from 'node:module';
-import { mkdirSync, openSync, readFileSync, readdirSync, writeFileSync, writeSync, closeSync } from 'node:fs';
-import { join } from 'node:path';
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readdirSync,
+  writeFileSync,
+  writeSync,
+} from 'node:fs';
+import { basename, join } from 'node:path';
 
 const require = createRequire(import.meta.url);
 require('ts-node/register');
@@ -237,6 +246,7 @@ function recordBots() {
       }, state, 10_800, undefined, botKind));
     }
   }
+  updateManifest(summaries);
   return summaries;
 }
 
@@ -251,12 +261,48 @@ function recordScenarios() {
       requestedTicks: scenario.ticks,
     }, scenario.state, scenario.ticks, scenario.actions));
   }
+  updateManifest(summaries);
   return summaries;
 }
 
-function readTrace(path) {
-  const [headerLine, ...lines] = readFileSync(path, 'utf8').trimEnd().split(/\r?\n/);
-  return { header: JSON.parse(headerLine), entries: lines.map((line) => JSON.parse(line)) };
+const MANIFEST_NAME = 'p1c-ec047-manifest.json';
+
+function readManifest() {
+  const path = join(root, MANIFEST_NAME);
+  if (!existsSync(path)) return { traces: {} };
+  const manifest = JSON.parse(readFileSync(path, 'utf8'));
+  if (!manifest || typeof manifest !== 'object' ||
+      !manifest.traces || typeof manifest.traces !== 'object') {
+    throw new Error(`${MANIFEST_NAME}: invalid manifest structure`);
+  }
+  return manifest;
+}
+
+function updateManifest(summaries) {
+  const manifest = readManifest();
+  for (const summary of summaries) {
+    manifest.traces[basename(summary.path)] = { requestedTicks: summary.ticks };
+  }
+  writeFileSync(join(root, MANIFEST_NAME), `${JSON.stringify(manifest, null, 2)}\n`);
+}
+
+function readTrace(path, name, reasons) {
+  const lines = readFileSync(path, 'utf8').split(/\r?\n/);
+  if (lines[lines.length - 1] === '') lines.pop();
+  const values = [];
+  for (let index = 0; index < lines.length; index++) {
+    try {
+      values.push(JSON.parse(lines[index]));
+    } catch (error) {
+      reasons.push(`${name}: invalid JSON on line ${index + 1}: ${error.message}`);
+      return undefined;
+    }
+  }
+  if (values.length === 0) {
+    reasons.push(`${name}: missing JSON header`);
+    return undefined;
+  }
+  return { header: values[0], entries: values.slice(1) };
 }
 
 function mismatch(expected, actual) {
@@ -300,16 +346,83 @@ function compareAll() {
     name.startsWith('p1c-ec047-base-') && name.endsWith('.jsonl')
   ).sort();
   const summaries = [];
+  const globalReasons = [];
+  let manifest;
+  try {
+    if (!existsSync(join(root, MANIFEST_NAME))) {
+      globalReasons.push(`${MANIFEST_NAME}: missing manifest`);
+    } else {
+      manifest = readManifest();
+    }
+  } catch (error) {
+    globalReasons.push(`${MANIFEST_NAME}: ${error.message}`);
+  }
+  if (files.length === 0) globalReasons.push('No trace files match prefix p1c-ec047-base-');
+  if (manifest) {
+    const expectedFiles = Object.keys(manifest.traces).sort();
+    for (const name of expectedFiles) {
+      if (!files.includes(name)) globalReasons.push(`${name}: manifest trace file is missing`);
+    }
+    for (const name of files) {
+      if (!Object.hasOwn(manifest.traces, name)) {
+        globalReasons.push(`${name}: trace file is missing from manifest`);
+      }
+    }
+  }
+
   for (const name of files) {
     const path = join(root, name);
-    const { header, entries } = readTrace(path);
-    const replay = replayTrace(header, entries, false);
-    const botRun = header.type === 'bot' ? replayTrace(header, entries, true) : undefined;
-    summaries.push({
-      file: name,
-      replay,
-      ...(botRun ? { independentBot: botRun } : {}),
-    });
+    const reasons = [];
+    const trace = readTrace(path, name, reasons);
+    if (!trace) {
+      summaries.push({ file: name, reason: reasons.join('; ') });
+      continue;
+    }
+    const { header, entries } = trace;
+    if (!Number.isInteger(header.requestedTicks) || header.requestedTicks <= 0) {
+      reasons.push(`${name}: header.requestedTicks must be a positive integer`);
+    }
+    const manifestEntry = manifest?.traces?.[name];
+    if (manifestEntry && manifestEntry.requestedTicks !== header.requestedTicks) {
+      reasons.push(`${name}: header.requestedTicks does not match manifest`);
+    }
+    if (entries.length !== header.requestedTicks) {
+      reasons.push(`${name}: requestedTicks=${header.requestedTicks}, entry count=${entries.length}`);
+    }
+    let previousTick = header.initialState?.tick;
+    for (const entry of entries) {
+      if (!Number.isInteger(entry.tick) ||
+          (previousTick !== undefined && entry.tick !== previousTick + 1)) {
+        reasons.push(`${name}: tick sequence is not continuous at tick ${entry.tick}`);
+        break;
+      }
+      previousTick = entry.tick;
+    }
+
+    if (reasons.length > 0) {
+      summaries.push({ file: name, reason: reasons.join('; ') });
+      continue;
+    }
+
+    try {
+      const replay = replayTrace(header, entries, false);
+      const botRun = header.type === 'bot' ? replayTrace(header, entries, true) : undefined;
+      const firstMismatch = replay.mismatches[0] ?? botRun?.mismatches[0];
+      const reason = firstMismatch
+        ? `replay mismatch at tick ${firstMismatch.tick}, field ${firstMismatch.field}`
+        : null;
+      summaries.push({
+        file: name,
+        replay,
+        ...(botRun ? { independentBot: botRun } : {}),
+        reason,
+      });
+    } catch (error) {
+      summaries.push({ file: name, reason: `replay failed: ${error.message}` });
+    }
+  }
+  if (globalReasons.length > 0) {
+    summaries.push({ file: null, reason: globalReasons.join('; ') });
   }
   return summaries;
 }
@@ -322,11 +435,9 @@ const result = mode === 'record-bots'
     : compareAll();
 writeFileSync(join(root, `p1c-ec047-${mode}-summary.json`), `${JSON.stringify(result, null, 2)}\n`);
 process.stdout.write(`${JSON.stringify(result)}\n`);
-if (mode === 'compare' && result.some((entry) =>
-  entry.replay.mismatches.length > 0 ||
-  !entry.replay.replayedTwiceMatched ||
-  (entry.independentBot && (
-    entry.independentBot.mismatches.length > 0 ||
-    !entry.independentBot.replayedTwiceMatched
-  ))
-)) process.exitCode = 1;
+if (mode === 'compare') {
+  for (const entry of result) {
+    if (entry.reason) console.error(`COMPARE ERROR: ${entry.file ?? '<directory>'}: ${entry.reason}`);
+  }
+  if (result.some((entry) => entry.reason !== null)) process.exitCode = 1;
+}
