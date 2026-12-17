@@ -235,3 +235,21 @@ Entry format:
 - Affected test/assertion (if any): `tests/oris-trade.test.ts`: trust after the successful non-dumping sale, `0` -> `0.18`.
 - Interim ruling used in code: Convert cumulative trade value to centi-trust using integer arithmetic, and store trust at two decimal places. This follows §5.2's transaction-value formula.
 - Status: OPEN
+
+## 2026-12-17 ECON-FIX C4 — Trust discount versus spread and round-trip pricing
+- GDD section: §3.3: `P_sell_unit(Q) = P_display × (1 - spread) × slippage_sell(Q_cum, Q_cum + Q)`; §5.4: `[60, 80) | Thân thiết | −10% giá mua` and `[80, 100] | Liên minh | −15% giá mua`.
+- Problem: The configured trust discounts make the buy-side trust multiplier cheaper than the sell-side spread floor, allowing same-port round-trip arbitrage. Enforcing no same-tick round-trip profit caps both discounts at the level implied by spread; the GDD does not say whether this cap is intended.
+- Evidence: With `spread=0.05`, the trust-modifier floor is `(1 - spread) / (1 + spread) - 1 = -0.095238095...`. Before the clamp, the trust/spread buy factor was `0.90 × 1.05 = 0.945` for Thân thiết and `0.85 × 1.05 = 0.8925` for Liên minh, while the sell factor was `0.95`. After the clamp, both buy factors are `0.95` before slippage and rounding.
+
+  | Band | Trust modifier before | Buy factor before | Sell factor | Effective modifier after | Buy factor after |
+  |---|---:|---:|---:|---:|---:|
+  | Thân thiết | -10% | 0.945 | 0.950 | -9.5238% | 0.950 |
+  | Liên minh | -15% | 0.8925 | 0.950 | -9.5238% | 0.950 |
+
+  Owner case: seed 805, tick 1, Oris bread inventory 200, player gold and city treasury 10,000,000 mg, trust 80, empty ship cargo, buy 40 then sell 40 in the same step. Before C4 this earned `25,527 mg` (buy `723,917`, sell `749,444`) and trust moved `80 -> 94`. After C4 it lost `21,112 mg` (buy `770,556`, sell `749,444`) and trust moved `80 -> 95.20`.
+- Affected test/assertion (if any): New `tests/oris-buy-sell-arbitrage.test.ts`; no old pricing assertion was changed.
+- Interim ruling used in code: Clamp only the buy trust modifier to `(1 - spread) / (1 + spread) - 1`; smaller discounts remain effective. This is the conservative no-arbitrage interpretation pending an owner decision.
+- Owner options: increase spread; change trust-band modifiers; or define a separate cost-basis/round-trip rule. No option is selected here.
+- Additional measured issue, not patched: Buying 40 bread at tick 1 and selling after `k` ticks remained profitable because `P_display` changes after the purchase. Before C4 / after C4 net gold changes were `k=1: +83,817 / +37,178 mg`, `k=10: +405,775 / +359,136 mg`, and `k=300: +668,594 / +621,955 mg`. This is a separate cross-tick price movement effect.
+- Additional measured issue, not patched: Six same-tick buy-40/sell-40 cycles at trust 60 cost `734,002 mg` before C4 and `760,001 mg` after C4 while gaining the available `40` trust (trust `60 -> 100`). At trust 80 the same cycles cost `461,002 mg` before and `760,001 mg` after, gaining `20` trust before reaching the trust maximum. These results include cumulative slippage; they do not establish that the general wash-trading cost is zero.
+- Status: OPEN

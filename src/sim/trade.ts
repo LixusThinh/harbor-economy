@@ -24,6 +24,13 @@ export interface PortContext {
   display: number; // P_display
 }
 
+/** Keep trust discounts from making an immediate same-port round trip profitable. */
+export function effectiveBuyModifier(modifier: number): number {
+  const spread = BALANCE.spread;
+  const noArbitrageFloor = (1 - spread) / (1 + spread) - 1;
+  return Math.max(modifier, noArbitrageFloor);
+}
+
 /** Compute sell unit price at a port. Player can only sell at Oris. */
 export function sellPrice(ctx: PortContext, qty: number, qCumBefore: number): TradeResult {
   const spread = BALANCE.spread;
@@ -55,14 +62,15 @@ export function buyPrice(
   trustModifier = 0
 ): TradeResult {
   const spread = BALANCE.spread;
+  const effectiveModifier = effectiveBuyModifier(trustModifier);
 
   const sRef = ctx.sRef;
   const qCumAfter = qCumBefore + qty;
 
   const slip = slippageBuy(qCumBefore, qCumAfter, sRef);
-  const unitPrice = ctx.display * (1 + trustModifier) * (1 + spread) * slip;
-  const total = Math.ceil(cumulativeBuyMg(ctx.display, trustModifier, sRef, qCumAfter))
-    - Math.ceil(cumulativeBuyMg(ctx.display, trustModifier, sRef, qCumBefore));
+  const unitPrice = ctx.display * (1 + effectiveModifier) * (1 + spread) * slip;
+  const total = Math.ceil(cumulativeBuyMg(ctx.display, effectiveModifier, sRef, qCumAfter))
+    - Math.ceil(cumulativeBuyMg(ctx.display, effectiveModifier, sRef, qCumBefore));
 
   return {
     item: ctx.item,
@@ -87,7 +95,8 @@ export function cumulativeBuyMg(
   sRef: number,
   q: number
 ): number {
-  return displayMg * (1 + trustModifier) * (1 + BALANCE.spread) * slippageBuy(0, q, sRef) * q;
+  const effectiveModifier = effectiveBuyModifier(trustModifier);
+  return displayMg * (1 + effectiveModifier) * (1 + BALANCE.spread) * slippageBuy(0, q, sRef) * q;
 }
 
 /** Verify ordering invariance: selling Q in one chunk equals sum of chunks. */
