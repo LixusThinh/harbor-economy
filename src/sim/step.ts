@@ -43,8 +43,15 @@ import {
   getOrisPolicy,
 } from './npc/oris';
 
+const TRUST_GAIN_SCALE = 1_000_000;
+
 function getOrisPop(): number {
   return getCityLevel(1).pop;
+}
+
+function addTrustDayChange(dayChange: number, delta: number): number {
+  const updatedCenti = Math.round(dayChange * 100) + Math.abs(Math.round(delta * 100));
+  return updatedCenti / 100;
 }
 
 export interface StepResult {
@@ -702,7 +709,7 @@ function applyGift(ctx: StepContext, action: Action, commandId: number): void {
   );
   npc.trust = result.newTrust;
   npc.lastInteractionTick = s.tick;
-  s.trustDayChange[npc.id] = dayChange + Math.abs(result.delta);
+  s.trustDayChange[npc.id] = addTrustDayChange(dayChange, result.delta);
   s.giftedNpcDay[npc.id] = gameDay;
 
   const giftMessage = `Gift ${npc.id}: cmd=${commandId} tick=${s.tick} item=${item} qty=${qty}`;
@@ -822,16 +829,24 @@ function applyOrisTrade(ctx: StepContext, action: Action, commandId: number): vo
 
   const dumping = isSell && (qBefore + maxQty) / Math.max(sRef, 1) > 1;
   if (dumping) s.city.dumpCount += 1;
-  const rawDelta = dumping
-    ? -(BALANCE.trust.sell_dump_penalty_per_event
+  let rawDelta: number;
+  if (dumping) {
+    rawDelta = -(BALANCE.trust.sell_dump_penalty_per_event
       + Math.floor(amountMg / (500 * GOLD_SCALE))
-      * BALANCE.trust.sell_dump_penalty_per_500_gold)
-    : Math.floor(amountMg / (100 * GOLD_SCALE)) * BALANCE.trust.trade_gain_per_100_gold;
+      * BALANCE.trust.sell_dump_penalty_per_500_gold);
+  } else {
+    const gainUnits = Math.round(BALANCE.trust.trade_gain_per_100_gold * TRUST_GAIN_SCALE);
+    const denom = GOLD_SCALE * TRUST_GAIN_SCALE;
+    const total = (s.trustTradeCarry.oris || 0) + amountMg * gainUnits;
+    const centiTrust = Math.floor(total / denom);
+    s.trustTradeCarry.oris = total % denom;
+    rawDelta = centiTrust / 100;
+  }
   const dayChange = s.trustDayChange.oris || 0;
   const result = applyTrustChange('oris', trustNpc.trust, rawDelta, dayChange);
   trustNpc.trust = result.newTrust;
   trustNpc.lastInteractionTick = s.tick;
-  s.trustDayChange.oris = dayChange + Math.abs(result.delta);
+  s.trustDayChange.oris = addTrustDayChange(dayChange, result.delta);
   if (result.delta !== 0) {
     const reason = dumping ? 'dumping' : 'trade';
     const message = `Trust oris: cmd=${commandId} tick=${s.tick} delta=${result.delta} ${result.oldTrust}->${result.newTrust} (${reason})`;
@@ -863,6 +878,7 @@ const EXTENDED_STATE_FIELDS = {
   slippageWindow: true,
   trustDayChange: true,
   giftedNpcDay: true,
+  trustTradeCarry: true,
   lastDay: true,
   eventLog: true,
   moneyRemainder: true,

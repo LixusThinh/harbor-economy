@@ -152,6 +152,7 @@ export interface SimState {
   // Trust change tracking per day
   trustDayChange: Record<NPCId, number>; // key: npcId -> change this day
   giftedNpcDay: Record<NPCId, number>; // key: npcId -> game day of last successful gift
+  trustTradeCarry: Record<NPCId, number>; // unconverted trade-trust units below 0.01 trust
   lastDay: number; // last day tick boundary processed
   eventLog: string[];
   // Money streams that produce fractional mg per tick: key `${account}:${item}:${reason}`
@@ -221,6 +222,7 @@ export interface QueuedCommands {
 export function ensureStateDefaults(state: ExtendedState): ExtendedState {
   state.trustDayChange ??= {} as Record<NPCId, number>;
   state.giftedNpcDay ??= {} as Record<NPCId, number>;
+  state.trustTradeCarry ??= { oris: 0 } as Record<NPCId, number>;
   return state;
 }
 
@@ -283,6 +285,7 @@ export function newExtendedState(seed: number): ExtendedState {
     slippageWindow: {},
     trustDayChange: {} as Record<NPCId, number>,
     giftedNpcDay: {} as Record<NPCId, number>,
+    trustTradeCarry: { oris: 0 } as Record<NPCId, number>,
     lastDay: 0,
     eventLog: [],
     moneyRemainder: {},
@@ -383,6 +386,7 @@ export interface ReadonlyState {
   slippageWindow: Record<string, number>;
   trustDayChange: Record<NPCId, number>;
   giftedNpcDay: Record<NPCId, number>;
+  trustTradeCarry: Record<NPCId, number>;
   lastDay: number;
   eventLog: string[];
   contracts: Contract[];

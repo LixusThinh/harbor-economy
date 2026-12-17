@@ -225,6 +225,31 @@ describe('step state cloning and immutability', () => {
     expect(JSON.stringify(state)).toBe(before);
   });
 
+  it('clones and hashes the per-NPC fractional trust carry', () => {
+    type CarryState = ExtendedState & { trustTradeCarry?: Record<string, number> };
+    const state = newExtendedState(35) as CarryState;
+    expect(state.trustTradeCarry).toEqual({ oris: 0 });
+    const originalHash = stateHash(state);
+    state.trustTradeCarry!.oris = 123;
+    expect(stateHash(state)).not.toBe(originalHash);
+
+    const clone = step(state, [], [() => {}]).state as CarryState;
+    expect(clone.trustTradeCarry).toEqual({ oris: 123 });
+    expect(clone.trustTradeCarry).not.toBe(state.trustTradeCarry);
+    clone.trustTradeCarry!.oris = 456;
+    expect(state.trustTradeCarry!.oris).toBe(123);
+  });
+
+  it('defaults the trust carry when stepping a state serialized before the field existed', () => {
+    const legacy = JSON.parse(JSON.stringify(newExtendedState(36))) as ExtendedState;
+    delete (legacy as unknown as Record<string, unknown>).trustTradeCarry;
+
+    const result = step(legacy, [], [() => {}]).state;
+
+    expect(legacy).not.toHaveProperty('trustTradeCarry');
+    expect(result.trustTradeCarry).toEqual({ oris: 0 });
+  });
+
   it('negative control: the aliasing assertion rejects an intentionally shallow clone', () => {
     const source = newExtendedState(31);
     const shallow = { ...source };

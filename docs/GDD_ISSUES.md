@@ -227,3 +227,11 @@ Entry format:
 - Affected test/assertion (if any): T5 regression comparing whole and split buys across a trust-band boundary.
 - Interim ruling used in code: Owner ruling (2026-12-16): snapshot each instantiated NPC's trust-price modifier before processing commands. All trades in that tick, including queued commands, use the same applicable modifier. Trust changes apply immediately per event and affect pricing from the next tick. Slippage, inventory, treasury, cargo capacity, and daily trust caps still update per command. Snapshot only the required scalar modifiers in tick-local context; do not snapshot the full state or add persistent pricing state.
 - Status: RESOLVED (owner ruling)
+
+## 2026-12-17 ECON-FIX C3 — Fractional trade trust
+- GDD section: §5.2: `Giao dịch thành công | +1.0 mỗi 100 vàng | tính theo trị giá giao dịch thực`
+- Problem: The prior regression assertion assumed trust changes only in whole points, although the GDD calculates trade trust from actual transaction value.
+- Evidence: `tests/oris-trade.test.ts` sells one unit at Oris and previously asserted trust `0`; the actual 18,993-mg (18.993-gold) transaction now yields `0.18` trust.
+- Affected test/assertion (if any): `tests/oris-trade.test.ts`: trust after the successful non-dumping sale, `0` -> `0.18`.
+- Interim ruling used in code: Convert cumulative trade value to centi-trust using integer arithmetic, and store trust at two decimal places. This follows §5.2's transaction-value formula.
+- Status: OPEN

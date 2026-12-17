@@ -24,7 +24,7 @@ describe('Oris player trading', () => {
       { id: 1, type: 'SELL_AT_ORIS', item: 'banh_mi', qty: 1 },
     ], [DEFAULT_STEPS[0]]).state;
     expect(ordinary.city.dumpCount).toBe(0);
-    expect(ordinary.npcs.find((npc) => npc.id === 'oris')?.trust).toBe(0);
+    expect(ordinary.npcs.find((npc) => npc.id === 'oris')?.trust).toBe(0.18);
     expect(ordinary.npcs.find((npc) => npc.id === 'oris')?.lastInteractionTick).toBe(1);
 
     const dumpingState = atOris();
