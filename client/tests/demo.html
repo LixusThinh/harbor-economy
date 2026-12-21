@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="vi">
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" /><title>
+    UI test only
+  </title>
+  <body>
+    <div style="padding: 5px; background: #fff1cf; color: #102944; text-align: center; font-weight: 700">
+      KIỂM THỬ UI · DỮ LIỆU MẪU
+    </div>
+    <div id="app"></div>
+    <script type="module">
+      import { mount } from '../src/demo/game';
+      import { fixture } from './demoFixture';
+      mount(document.querySelector('#app'), fixture);
+    </script>
+  </body>
+</html>

@@ -1,8 +1,20 @@
-# Harbor Economy — Read-Only Web Replay Client
+# Harbor Economy — Chuyến tàu đầu tiên
 
-Client web chỉ-đọc để quan sát vòng **Dân số → Sản xuất → Nhu cầu → Thương mại** và tua lại một ván mô phỏng đã ghi của `harbor-economy`.
+Chạy `npm ci` ở thư mục gốc và trong `client/` với Node.js 20 trở lên. Từ `client/`, chạy `npm run dev` và mở địa chỉ Vite in ra.
 
-Client **không** import `src/sim` và **không** gửi action vào sim. Mọi dữ liệu được xuất trước từ Node qua exporter (`tools/export-frames.ts`) thành file JSON xác định (deterministic).
+- **/** nạp phiên chơi seed 42 từ `src/engine/index.ts` nếu module này có khi build. Khi thiếu module, trang thông báo và cung cấp liên kết phát lại. Không dùng số liệu mẫu thay engine.
+- **/tests/demo.html** chỉ dùng khi phát triển. Dữ liệu mô phỏng giao diện có sẵn 40 bánh và hành trình 60 tick mỗi chiều. Không có tính toán kinh tế. Trang này không nằm trong dist.
+- **/?mode=replay** mở trình xem bản ghi cũ. Các liên kết có tham số `src` vẫn hoạt động.
+
+Chọn số lượng rồi chất hàng. Có thể dỡ bớt trước khi đi. Chọn tốc độ từ 1× đến 30× và xuất bến. Tàu tự dừng tại Oris để bạn bán toàn bộ, bán một phần hoặc mang hàng về. Khi tàu trở lại, xem kho, dân số và vàng rồi thử một lượng hàng khác trên cùng seed. Vàng cuối chuyến bao gồm cả biến động của thành phố.
+
+Kiểm tra client bằng `npm run typecheck`, `npm test` và `npm run build`. Các test trong `tests/demo.test.ts` kiểm tra điều khiển với phiên giả lập, không xác nhận kết quả kinh tế của engine.
+
+## Chế độ phát lại
+
+Trình phát lại chỉ-đọc để quan sát vòng **Dân số → Sản xuất → Nhu cầu → Thương mại** và tua lại một ván mô phỏng đã ghi của `harbor-economy`.
+
+Trình phát lại **không** import `src/sim` và **không** gửi action vào sim. Mọi dữ liệu được xuất trước từ Node qua exporter (`tools/export-frames.ts`) thành file JSON xác định (deterministic).
 
 ## Yêu cầu
 
