@@ -129,13 +129,15 @@ function collectEvents(
   for (let index = previousLogLength; index < state.eventLog.length; index++) append(state.eventLog[index]);
 }
 
-function ensureNoNewInvariants(before: ExtendedState, after: ExtendedState): void {
-  const violation = after.invariantViolations[before.invariantViolations.length];
-  if (violation) {
+export function ensureNoNewInvariants(before: ExtendedState, after: ExtendedState): void {
+  const violations = after.invariantViolations.slice(before.invariantViolations.length);
+  if (violations.length > 0) {
     fail(
       'INVARIANT_VIOLATION',
-      `seed=${violation.seed} tick=${violation.tick} entity=${violation.entity} ` +
-      `invariant=${violation.invariant}: ${violation.message}`
+      violations.map((violation) =>
+        `seed=${violation.seed} tick=${violation.tick} entity=${violation.entity} ` +
+        `invariant=${violation.invariant}: ${violation.message}`
+      ).join('; ')
     );
   }
 }
@@ -217,7 +219,9 @@ function verifyOrder(
         stock,
         sRef,
         display: before.orisPrices[itemDef.id]?.display ?? itemDef.p_base,
-      }, fill, before.slippageWindow[`oris:${itemDef.id}`] ?? 0).total;
+      }, fill, after.tick % BALANCE.slippage_window_ticks === 0
+        ? 0
+        : (before.slippageWindow[`oris:${itemDef.id}`] ?? 0)).total;
       const actual = (after.player.gold - before.player.gold) -
         ((after.player.faucetTotal - before.player.faucetTotal) -
           (after.player.sinkTotal - before.player.sinkTotal));

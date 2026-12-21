@@ -3,6 +3,8 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { createSession, EngineSessionError, SESSION_COMMODITY } from '../src/engine';
+import { ensureNoNewInvariants } from '../src/engine/session';
+import { newExtendedState } from '../../src/sim/state';
 
 describe('engine session contract', () => {
   it('creates a prepared deterministic initial session', () => {
@@ -60,5 +62,42 @@ describe('engine session contract', () => {
     for (const file of files) {
       expect(readFileSync(file, 'utf8'), file).not.toMatch(nodeOnlyImport);
     }
+  });
+
+  it('reports every new invariant violation from a step', () => {
+    const before = newExtendedState(42);
+    const after = {
+      ...before,
+      invariantViolations: [
+        {
+          seed: 42,
+          tick: 1,
+          entity: 'player',
+          invariant: 'gold_conservation',
+          message: 'gold mismatch',
+        },
+        {
+          seed: 42,
+          tick: 1,
+          entity: 'banh_mi',
+          invariant: 'item_conservation',
+          message: 'item mismatch',
+        },
+      ],
+    };
+
+    let caught: unknown;
+    try {
+      ensureNoNewInvariants(before, after);
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(EngineSessionError);
+    expect((caught as Error).message).toContain(
+      'seed=42 tick=1 entity=player invariant=gold_conservation: gold mismatch'
+    );
+    expect((caught as Error).message).toContain(
+      'seed=42 tick=1 entity=banh_mi invariant=item_conservation: item mismatch'
+    );
   });
 });

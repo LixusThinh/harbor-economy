@@ -5,7 +5,7 @@ import { getDemand } from '../../src/sim/population';
 import type { Action, ExtendedState } from '../../src/sim/state';
 import { step } from '../../src/sim/step';
 import { sellPrice } from '../../src/sim/trade';
-import { createSession, prepareTradeState, SESSION_COMMODITY } from '../src/engine';
+import { createSession, prepareTradeState, SESSION_COMMODITY, type Order } from '../src/engine';
 import { resolveTrustBand } from '../src/adapter/trust';
 
 function directStep(state: ExtendedState, action?: Action): ExtendedState {
@@ -236,6 +236,75 @@ describe('engine real-simulation trade cycle', () => {
     const returned = session.advance(BALANCE.ship.port_distance_ticks - 1);
     for (let tick = 1; tick < BALANCE.ship.port_distance_ticks; tick++) direct = directStep(direct);
     expect(returned.hash).toBe(stateHash(direct));
+  });
+
+  it('uses the reset Oris slippage window when a sale lands on its rollover tick', () => {
+    const session = createSession(42);
+    let direct = prepareTradeState(42);
+
+    const load: Order = { type: 'LOAD_SHIP', item: 'banh_mi', qty: 50 };
+    session.advance(1, load);
+    direct = directStep(direct, { type: 'LOAD_SHIP', item: 'banh_mi', qty: 50 });
+    const outbound: Order = { type: 'SEND_SHIP_TO_ORIS' };
+    session.advance(BALANCE.ship.port_distance_ticks, outbound);
+    direct = directStep(direct, outbound);
+    for (let tick = 1; tick < BALANCE.ship.port_distance_ticks; tick++) {
+      direct = directStep(direct);
+    }
+
+    const firstSale: Order = { type: 'SELL_AT_ORIS', item: 'banh_mi', qty: 20 };
+    session.advance(1, firstSale);
+    direct = directStep(direct, { type: 'SELL_AT_ORIS', item: 'banh_mi', qty: 20 });
+    expect(direct.tick).toBe(1012);
+
+    const targetSaleTick = 4 * BALANCE.slippage_window_ticks;
+    const ticksUntilSale = targetSaleTick - 1 - session.snapshot().tick;
+    const beforeRolloverSale = session.advance(ticksUntilSale);
+    for (let tick = 0; tick < ticksUntilSale; tick++) direct = directStep(direct);
+    expect(beforeRolloverSale.tick).toBe(targetSaleTick - 1);
+    expect(beforeRolloverSale.hash).toBe(stateHash(direct));
+
+    const item = getItem('banh_mi');
+    const oris = direct.npcs.find((npc) => npc.id === 'oris')!;
+    const sRef = getDemand('banh_mi', getCityLevel(1).pop) * BALANCE.day_ticks;
+    const display = direct.orisPrices.banh_mi?.display ?? item.p_base;
+    const stock = oris.inventory.banh_mi ?? 0;
+    const staleQBefore = direct.slippageWindow['oris:banh_mi'] ?? 0;
+    const effectiveQBefore = targetSaleTick % BALANCE.slippage_window_ticks === 0
+      ? 0
+      : staleQBefore;
+    expect(staleQBefore).toBe(20);
+    expect(effectiveQBefore).toBe(0);
+    const expectedProceeds = sellPrice({
+      port: 'oris',
+      item: 'banh_mi',
+      stock,
+      sRef,
+      display,
+    }, 30, effectiveQBefore).total;
+    const staleProceeds = sellPrice({
+      port: 'oris',
+      item: 'banh_mi',
+      stock,
+      sRef,
+      display,
+    }, 30, staleQBefore).total;
+    expect(staleProceeds).not.toBe(expectedProceeds);
+
+    const rolloverSale: Order = { type: 'SELL_AT_ORIS', item: 'banh_mi', qty: 30 };
+    const beforeSale = direct;
+    const cargoBeforeSale = direct.player.ship.cargo.banh_mi ?? 0;
+    const sale = session.advance(1, rolloverSale);
+    direct = directStep(direct, { type: 'SELL_AT_ORIS', item: 'banh_mi', qty: 30 });
+    const filled = cargoBeforeSale - (direct.player.ship.cargo.banh_mi ?? 0);
+    const actualProceeds = (direct.player.gold - beforeSale.player.gold) -
+      ((direct.player.faucetTotal - beforeSale.player.faucetTotal) -
+        (direct.player.sinkTotal - beforeSale.player.sinkTotal));
+    expect(sale.tick).toBe(targetSaleTick);
+    expect(filled).toBe(30);
+    expect(sale.ship?.cargo.banh_mi).toBe(0);
+    expect(sale.hash).toBe(stateHash(direct));
+    expect(actualProceeds).toBe(expectedProceeds);
   });
 
   it('makes a larger load change full-state hashes and actual sale value', () => {
