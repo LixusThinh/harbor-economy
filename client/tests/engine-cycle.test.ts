@@ -101,6 +101,7 @@ describe('engine real-simulation trade cycle', () => {
     expect(frame.cityLevel).toBe(state.city.level);
     expect(frame.cityTreasuryGoldMg).toBe(state.city.gold);
     expect(frame.oris).toEqual({
+      displayMg: Object.fromEntries(BALANCE.items.map(({ id }) => [id, state.orisPrices[id]?.display ?? null])),
       treasuryGoldMg: state.city.gold,
       inventory: Object.fromEntries(
         BALANCE.items.map((item) => [item.id, state.npcs.find((npc) => npc.id === 'oris')!.inventory[item.id] ?? 0])

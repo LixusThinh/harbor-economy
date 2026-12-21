@@ -42,7 +42,7 @@ export function mount(root: HTMLElement, create: CreateSession) {
           <progress id="space" aria-label="Sức chứa đã dùng"></progress>
           <div class="line"><span>Giá tham khảo tại Oris</span><b id="price"></b></div>
         </div>
-        <div id="orders">
+        <p id="receipt"></p><div id="orders">
           <div class="line"><label for="qty">Số lượng</label><input type="number" id="qty" min="1" step="1" required></div>
           <input type="range" id="range" min="1" aria-label="Chọn số lượng">
           <div class="line"><button id="load">Chất hàng</button><button id="unload">Dỡ hàng</button></div>
@@ -107,7 +107,7 @@ export function mount(root: HTMLElement, create: CreateSession) {
     const ship = f.ship!;
     const scale = session.meta.goldScale;
     const gold = (mg?: number | null) => (mg == null ? '—' : fmt(mg / scale));
-    const price = f.prices.find((p) => p.itemId === item);
+    const price = f.oris.displayMg?.[item];
     const name = session.meta.items.find((i) => i.id === item)?.name ?? item;
     el('item').textContent = name + ' trên tàu';
     el('stock').textContent = fmt(run.stock) + ' ' + name.toLowerCase();
@@ -119,7 +119,9 @@ export function mount(root: HTMLElement, create: CreateSession) {
     const space = el<HTMLProgressElement>('space');
     space.max = ship.capacity || 1;
     space.value = ship.cargoTotal;
-    el('price').textContent = gold(price?.displayMg) + ' vàng';
+    el('price').textContent = gold(price) + ' vàng';
+    el('receipt').textContent = oris && run.sold
+      ? 'Đã bán ' + run.sold + ' · Thu ' + gold(run.salesMg) + ' vàng' : '';
     el('orders').hidden = !(home || (oris && run.cargo > 0));
     btn('load').hidden = btn('unload').hidden = !home;
     btn('sell').hidden = !oris;
@@ -147,7 +149,7 @@ export function mount(root: HTMLElement, create: CreateSession) {
         : 'Chọn lượng hàng mang đi rồi nhấn Chất hàng. Hãy để lại đủ hàng cho dân ở nhà.'
       : oris
         ? run.cargo
-          ? 'Chọn số lượng bán. Hàng chưa bán sẽ theo tàu về nhà.'
+          ? 'Giá thực nhận phụ thuộc lượng bán. Hàng chưa bán sẽ theo tàu về nhà.'
           : 'Hàng đã bán hết. Đưa tàu về để xem kết quả.'
         : done
           ? 'So sánh lúc bắt đầu và lúc về. Vàng thay đổi cả do hoạt động trong thành phố.'
@@ -185,7 +187,7 @@ export function mount(root: HTMLElement, create: CreateSession) {
         (run.sold + run.cargo) +
         ' · Đã bán: ' +
         run.sold +
-        '\nHàng mang về: ' +
+        '\nThu từ bán hàng: ' + gold(run.salesMg) + ' vàng' + '\nHàng mang về: ' +
         run.cargo +
         ' · Thời gian: ' +
         (f.tick - start.tick) +

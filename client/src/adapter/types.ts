@@ -102,6 +102,8 @@ export interface NpcView {
 }
 
 export interface OrisView {
+  /** Destination quotes are absent in legacy replay files. */
+  displayMg?: Record<string, number | null>;
   treasuryGoldMg: number | null;
   inventory: Record<string, number> | null;
 }

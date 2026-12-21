@@ -273,7 +273,24 @@ export class MapRenderer {
     }
 
     // 6. Collision-free building tags & clean diegetic port banners (no HUD duplication)
-    drawBuildingLabelPills(ctx, labelAnchors, vp);
+    // Dense production rows share one label per building type. Anchor each
+    // group above its tallest visible roof to keep the artwork unobstructed.
+    if (labelAnchors.length > 6) {
+      const groups = new Map<string, BuildingLabelAnchor[]>();
+      for (const anchor of labelAnchors) {
+        const name = anchor.text.split(' · ')[0];
+        const group = groups.get(name) ?? [];
+        group.push(anchor);
+        groups.set(name, group);
+      }
+      const summary = Array.from(groups, ([name, group]) => ({
+        ...group.reduce((a, b) => a.topY < b.topY ? a : b),
+        text: name + ' ×' + group.length,
+      }));
+      drawBuildingLabelPills(ctx, summary, vp);
+    } else {
+      drawBuildingLabelPills(ctx, labelAnchors, vp);
+    }
     this.drawPortBanner(ctx, HOME_PIER_ANCHOR, 'Cảng Nhà', 'home', vp);
     this.drawPortBanner(ctx, ORIS_PIER_ANCHOR, 'Cảng Oris', 'oris', vp);
   }

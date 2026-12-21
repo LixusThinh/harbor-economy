@@ -156,6 +156,9 @@ export function buildFrame(
     oris: {
       treasuryGoldMg: state.city.gold,
       inventory: orisInventory,
+      displayMg: Object.fromEntries(BALANCE.items.map(({ id }) => [
+        id, state.orisPrices[id]?.display ?? null,
+      ])),
     },
     events,
   };

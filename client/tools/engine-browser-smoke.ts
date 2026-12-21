@@ -391,12 +391,19 @@ try {
       `hashes=${nodeExpected[0].initialHash}/${nodeExpected[0].finalHash}`
     );
   } finally {
-    if (staticServer) await new Promise<void>((resolveClose) => staticServer!.close(() => resolveClose()));
-    if (devServer) await devServer.close();
-    if (browser && browser.exitCode === null) {
+    // Close the disposable browser first. Its idle sockets can otherwise
+    // keep the static server waiting for a tab we only close afterwards.
+    if (browser && browser.exitCode === null && browser.signalCode === null) {
+      const exited = new Promise<void>(done => browser!.once('exit', () => done()));
       browser.kill();
-      await new Promise<void>((resolveClose) => browser!.once('exit', () => resolveClose()));
+      await exited;
     }
+    if (staticServer) {
+      const closed = new Promise<void>(done => staticServer!.close(() => done()));
+      staticServer.closeAllConnections();
+      await closed;
+    }
+    if (devServer) await devServer.close();
     rmSync(browserTempDirectory, { recursive: true, force: true });
     rmSync(tempDirectory, { recursive: true, force: true });
   }

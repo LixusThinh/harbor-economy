@@ -2,7 +2,7 @@
 
 Chạy `npm ci` ở thư mục gốc và trong `client/` với Node.js 20 trở lên. Từ `client/`, chạy `npm run dev` và mở địa chỉ Vite in ra.
 
-- **/** nạp phiên chơi seed 42 từ `src/engine/index.ts` nếu module này có khi build. Khi thiếu module, trang thông báo và cung cấp liên kết phát lại. Không dùng số liệu mẫu thay engine.
+- **/** nạp phiên chơi seed 42 từ `src/engine/index.ts`. Thành phố tự sản xuất bánh mì trước khi giao quyền điều khiển ở tick 710. Không dùng số liệu mẫu thay engine.
 - **/tests/demo.html** chỉ dùng khi phát triển. Dữ liệu mô phỏng giao diện có sẵn 40 bánh và hành trình 60 tick mỗi chiều. Không có tính toán kinh tế. Trang này không nằm trong dist.
 - **/?mode=replay** mở trình xem bản ghi cũ. Các liên kết có tham số `src` vẫn hoạt động.
 

@@ -14,6 +14,7 @@ export class Voyage {
   paused = true;
   fraction = 0;
   sold = 0;
+  salesMg: number | null = 0;
   log: string[] = [];
 
   constructor(
@@ -70,11 +71,21 @@ export class Voyage {
     if (this.phase !== (sell ? 'oris' : 'home')) throw new Error('Tàu chưa ở đúng cảng.');
     if (!Number.isSafeInteger(qty) || qty < 1 || qty > (load ? this.limit : this.cargo))
       throw new Error('Kiểm tra số lượng, hàng trong kho và sức chứa tàu.');
+    const prior = this.frame;
     const before = this.cargo;
     this.step({ type, item: this.item, qty });
     const changed = Math.abs(this.cargo - before);
     if (!changed) throw new Error('Giao dịch chưa thực hiện được. Xem nhật ký.');
-    if (sell) this.sold += changed;
+    if (sell) {
+      this.sold += changed;
+      // The sale tick also pays wages and domestic income.
+      const domesticAdjusted = (f: Frame) =>
+        f.playerGoldMg == null || f.playerFaucetTotalMg == null || f.playerSinkTotalMg == null
+          ? null : f.playerGoldMg - f.playerFaucetTotalMg + f.playerSinkTotalMg;
+      const a = domesticAdjusted(prior);
+      const b = domesticAdjusted(this.frame);
+      this.salesMg = a == null || b == null || this.salesMg == null ? null : this.salesMg + b - a;
+    }
     this.note((load ? 'Đã chất ' : sell ? 'Đã bán ' : 'Đã dỡ ') + changed);
   }
 
