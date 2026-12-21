@@ -27,6 +27,15 @@ export class Voyage {
     this.note('Sẵn sàng tại cảng nhà');
   }
 
+  get settlement() {
+    const a = this.start.playerGoldMg;
+    const b = this.frame.playerGoldMg;
+    const netMg = a == null || b == null ? null : b - a;
+    const salesMg = this.salesMg;
+    const townMg = netMg == null || salesMg == null ? null : netMg - salesMg;
+    return { salesMg, townMg, netMg };
+  }
+
   get item() {
     return this.session.commodity;
   }
@@ -54,9 +63,7 @@ export class Voyage {
     const next = this.session.advance(1, order);
     this.previous = before;
     this.frame = next;
-    for (const event of next.events) {
-      if (event.tick > before.tick && event.tick <= next.tick) this.note(event.text, event.tick);
-    }
+    // Engine events remain available for replay. The player journal uses confirmed actions.
     if (this.sailing && (this.phase === 'outbound' ? next.ship?.atOris : next.ship?.atHome)) {
       this.phase = this.phase === 'outbound' ? 'oris' : 'finished';
       this.paused = true;
@@ -75,7 +82,7 @@ export class Voyage {
     const before = this.cargo;
     this.step({ type, item: this.item, qty });
     const changed = Math.abs(this.cargo - before);
-    if (!changed) throw new Error('Giao dịch chưa thực hiện được. Xem nhật ký.');
+    if (!changed) throw new Error('Giao dịch chưa thực hiện được. Hãy kiểm tra hàng trên tàu và trong kho.');
     if (sell) {
       this.sold += changed;
       // The sale tick also pays wages and domestic income.

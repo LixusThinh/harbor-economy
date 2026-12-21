@@ -30,6 +30,10 @@ it('replays the live voyage through UI actions, including a split sale', () => {
     expect(v.phase).toBe('finished');
     expect(v.sold).toBe(load);
     expect(v.cargo).toBe(0);
+    expect(v.log).toHaveLength(8);
+    expect(v.log.join(' ')).not.toMatch(/cmd=|Trust oris|tick=|Tau den/);
+    expect(v.settlement.salesMg).toBe(v.salesMg);
+    expect(v.settlement.townMg! + v.salesMg!).toBe(v.settlement.netMg);
     return v.frame.hash;
   }
   const hash = run(20,30);
@@ -46,4 +50,21 @@ it('keeps both lanes clear of obstacles on the live demo map', () => {
     expect(result.overlaps).toBe(false);
     expect(result.minDistance).toBeGreaterThanOrEqual(8);
   }
+});
+
+it.each([
+  [20, 754360, 1830080, 2584440],
+  [50, 1866119, 1714080, 3580199],
+])('reconciles the treasury after selling %i loaves', (qty, salesMg, townMg, netMg) => {
+  const v = new Voyage(createSession);
+  v.speed = 30;
+  v.trade('LOAD_SHIP', qty);
+  for (const leg of ['outbound', 'returning']) {
+    v.depart();
+    for (let i = 0; i < 200 && !v.paused; i++) v.update(.25);
+    if (leg === 'outbound') v.trade('SELL_AT_ORIS', qty);
+  }
+  expect(v.phase).toBe('finished');
+  expect(v.settlement).toEqual({ salesMg, townMg, netMg });
+  expect(v.log).toHaveLength(7);
 });

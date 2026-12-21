@@ -50,7 +50,14 @@ export function mount(root: HTMLElement, create: CreateSession) {
         </div>
         <div id="travel"><div class="line">Còn lại <b id="eta"></b></div>
           <progress id="distance" aria-label="Tiến độ chuyến đi"></progress></div>
-        <div id="report"></div>
+        <div id="report">
+          <dl class="ledger" aria-label="Thay đổi ngân khố">
+            <div><dt>Thu từ bán hàng</dt><dd id="sales"></dd></div>
+            <div><dt>Thu chi ròng tại cảng nhà</dt><dd id="town"></dd></div>
+            <div><dt>Thay đổi ngân khố</dt><dd id="net"></dd></div>
+          </dl>
+          <div id="totals"></div>
+        </div>
         <p id="error" role="alert"></p>
         <button id="go" class="primary"></button>
       </aside>
@@ -152,7 +159,7 @@ export function mount(root: HTMLElement, create: CreateSession) {
           ? 'Giá thực nhận phụ thuộc lượng bán. Hàng chưa bán sẽ theo tàu về nhà.'
           : 'Hàng đã bán hết. Đưa tàu về để xem kết quả.'
         : done
-          ? 'So sánh lúc bắt đầu và lúc về. Vàng thay đổi cả do hoạt động trong thành phố.'
+          ? 'Tiền bán hàng cộng với thu chi tại cảng nhà là mức thay đổi ngân khố.'
           : 'Chọn tốc độ dưới bản đồ. Tàu tự dừng khi cập cảng.';
     el('report').hidden = !done;
     if (done && lastPhase !== 'finished') {
@@ -170,7 +177,13 @@ export function mount(root: HTMLElement, create: CreateSession) {
         ' · ' +
         (f.tick - start.tick) +
         ' tick';
-      el('report').innerText =
+      const { salesMg, townMg, netMg } = run.settlement;
+      const signedGold = (mg: number | null) =>
+        mg == null ? '—' : (mg > 0 ? '+' : '') + gold(mg) + ' vàng';
+      el('sales').textContent = signedGold(salesMg);
+      el('town').textContent = signedGold(townMg);
+      el('net').textContent = signedGold(netMg);
+      el('totals').innerText =
         'Vàng: ' +
         gold(start.playerGoldMg) +
         ' → ' +
@@ -187,7 +200,7 @@ export function mount(root: HTMLElement, create: CreateSession) {
         (run.sold + run.cargo) +
         ' · Đã bán: ' +
         run.sold +
-        '\nThu từ bán hàng: ' + gold(run.salesMg) + ' vàng' + '\nHàng mang về: ' +
+        '\nHàng mang về: ' +
         run.cargo +
         ' · Thời gian: ' +
         (f.tick - start.tick) +
@@ -199,7 +212,10 @@ export function mount(root: HTMLElement, create: CreateSession) {
       el('log').replaceChildren(
         ...run.log.map((text) => {
           const row = document.createElement('li');
-          row.textContent = text;
+          const split = text.indexOf(' · ');
+          const tick = document.createElement('span');
+          tick.textContent = text.slice(0, split);
+          row.append(tick, text.slice(split + 3));
           return row;
         }),
       );
