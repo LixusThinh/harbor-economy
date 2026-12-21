@@ -1,21 +1,52 @@
 // client/src/render/mapRenderer.ts
-// Pure Canvas 2D isometric renderer for Harbor Economy (read-only replay view).
+// 2.5D isometric sunset diorama Canvas renderer for Harbor Economy.
+// Preserves MapRenderer(canvas), resize(), renderEmpty(), render(RenderInput),
+// replay compatibility, and strictly read-only treatment of economic state.
 
+import type { FrameViewModel, ReplayMeta } from '../adapter';
 import {
-  formatGoldFromMg,
-  formatInt,
-  type FrameViewModel,
-  type ReplayMeta,
-} from '../adapter';
+  drawBuildingLabelPills,
+  drawChannelBuoy,
+  drawHarborPier,
+  drawHomeBeacon,
+  drawLighthouseHeadland,
+  drawOrisCitadel,
+  drawPineTree,
+  drawProductionBuilding,
+  drawRoundedPill,
+  drawStreetLantern,
+  type BuildingLabelAnchor,
+} from './buildings';
 import {
-  interpolateShipProgress,
   resolveBuildingVisualPositions,
+  resolveShipMotionState,
   TILE_HEIGHT,
   TILE_WIDTH,
-  tileToScreen,
   type PlacedBuilding,
 } from './iso';
-import { getBuildingStyle, PALETTE } from './palette';
+import { PALETTE } from './palette';
+import {
+  CHANNEL_BUOYS,
+  computeSceneViewport,
+  evaluateCubicBezier,
+  evaluateShipPose,
+  HOME_COLS,
+  HOME_PIER_ANCHOR,
+  HOME_ROWS,
+  INBOUND_ROUTE,
+  ISLAND_CLIFF_HEIGHT,
+  isoWorld,
+  ORIS_COLS,
+  ORIS_OFFSET_X,
+  ORIS_OFFSET_Y,
+  ORIS_PIER_ANCHOR,
+  ORIS_ROWS,
+  OUTBOUND_ROUTE,
+  worldToScreen,
+  type CubicBezierCurve,
+  type SceneViewport,
+} from './sceneGeometry';
+import { drawMerchantShip } from './ship';
 
 export interface RenderInput {
   frame: FrameViewModel;
@@ -25,18 +56,76 @@ export interface RenderInput {
   populationSeries: readonly { tick: number; pop: number | null }[];
 }
 
-const HOME_COLS = 7;
-const HOME_ROWS = 6;
-const ORIS_OFFSET_X = 11;
-const ORIS_OFFSET_Y = 0;
-const ORIS_COLS = 3;
-const ORIS_ROWS = 3;
+// Pre-computed deterministic sky stars (zero per-frame allocations)
+const SKY_STARS: readonly { readonly u: number; readonly v: number; readonly r: number; readonly a: number }[] = [
+  { u: 0.06, v: 0.12, r: 1.1, a: 0.7 },
+  { u: 0.14, v: 0.24, r: 0.9, a: 0.55 },
+  { u: 0.21, v: 0.11, r: 1.2, a: 0.75 },
+  { u: 0.29, v: 0.31, r: 0.85, a: 0.5 },
+  { u: 0.35, v: 0.16, r: 1.0, a: 0.65 },
+  { u: 0.43, v: 0.1, r: 0.9, a: 0.55 },
+  { u: 0.58, v: 0.14, r: 1.15, a: 0.7 },
+  { u: 0.64, v: 0.27, r: 0.85, a: 0.45 },
+  { u: 0.72, v: 0.12, r: 1.0, a: 0.68 },
+  { u: 0.81, v: 0.22, r: 1.2, a: 0.72 },
+  { u: 0.88, v: 0.13, r: 0.95, a: 0.6 },
+  { u: 0.94, v: 0.29, r: 0.85, a: 0.48 },
+];
+
+// Decorative Home Island perimeter pine tree slots (skipped if a building occupies the tile)
+const HOME_DECOR_TREES: readonly { readonly tx: number; readonly ty: number }[] = [
+  { tx: 0, ty: 4 },
+  { tx: 0, ty: 5 },
+  { tx: 1, ty: 5 },
+  { tx: 5, ty: 0 },
+  { tx: 4, ty: 5 },
+  { tx: 2, ty: 4 },
+];
+
+// Warm twilight street lamps along the sandstone harbor road (y = 2)
+const HOME_ROAD_LANTERNS: readonly { readonly tx: number; readonly ty: number }[] = [
+  { tx: 1.5, ty: 2.35 },
+  { tx: 3.6, ty: 2.35 },
+  { tx: 5.5, ty: 2.35 },
+];
+
+// Pre-sampled route curves for crisp dashed drawing without per-frame array churn
+function sampleCurvePoints(curve: CubicBezierCurve, segments: number) {
+  const pts = [];
+  for (let i = 0; i <= segments; i++) {
+    pts.push(evaluateCubicBezier(curve, i / segments));
+  }
+  return pts;
+}
+
+const OUTBOUND_SAMPLES = sampleCurvePoints(OUTBOUND_ROUTE, 28);
+const INBOUND_SAMPLES = sampleCurvePoints(INBOUND_ROUTE, 28);
+
+interface CachedGradients {
+  width: number;
+  height: number;
+  horizonY: number;
+  sky: CanvasGradient;
+  ocean: CanvasGradient;
+}
+
+function detectReducedMotion(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return false;
+  }
+  try {
+    return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  } catch {
+    return false;
+  }
+}
 
 export class MapRenderer {
   private readonly canvas: HTMLCanvasElement;
   private readonly ctx: CanvasRenderingContext2D;
   private width = 800;
   private height = 520;
+  private cachedGradients: CachedGradients | null = null;
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
@@ -49,34 +138,43 @@ export class MapRenderer {
 
   resize(): void {
     const rect = this.canvas.getBoundingClientRect();
-    const cssW = Math.max(320, Math.floor(rect.width || 800));
-    const cssH = Math.max(260, Math.floor(rect.height || 520));
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const cssW = Math.max(240, Math.floor(rect.width || 800));
+    const cssH = Math.max(200, Math.floor(rect.height || 520));
+    const dpr = Math.min(
+      typeof window !== 'undefined' && Number.isFinite(window.devicePixelRatio) && window.devicePixelRatio > 0
+        ? window.devicePixelRatio
+        : 1,
+      2
+    );
 
     this.width = cssW;
     this.height = cssH;
     this.canvas.width = Math.floor(cssW * dpr);
     this.canvas.height = Math.floor(cssH * dpr);
     this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    this.cachedGradients = null;
   }
 
   renderEmpty(message: string): void {
     const ctx = this.ctx;
-    this.drawSeaBackground(ctx, this.width, this.height, 0);
+    const vp = computeSceneViewport(this.width, this.height);
+    this.drawBackdrop(ctx, vp, 0, true);
+
     ctx.save();
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
-    const boxW = Math.min(460, this.width - 40);
-    const boxH = 88;
+    const boxW = Math.min(460, this.width - 32);
+    const boxH = 84;
     const x = (this.width - boxW) / 2;
     const y = (this.height - boxH) / 2;
-    this.roundRect(ctx, x, y, boxW, boxH, 12);
+
+    ctx.fillStyle = 'rgba(29, 24, 59, 0.88)';
+    drawRoundedPill(ctx, x, y, boxW, boxH, 12);
     ctx.fill();
-    ctx.strokeStyle = PALETTE.woodLight;
-    ctx.lineWidth = 2;
+    ctx.strokeStyle = PALETTE.coral;
+    ctx.lineWidth = 1.6;
     ctx.stroke();
 
-    ctx.fillStyle = PALETTE.text;
-    ctx.font = '600 15px system-ui, -apple-system, Segoe UI, sans-serif';
+    ctx.fillStyle = PALETTE.cream;
+    ctx.font = '600 14px system-ui, -apple-system, Segoe UI, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(message, this.width / 2, this.height / 2);
@@ -84,623 +182,570 @@ export class MapRenderer {
   }
 
   render(input: RenderInput): void {
-    const { frame, nextFrame, alpha, meta, populationSeries } = input;
+    const { frame, nextFrame, alpha, meta } = input;
     const ctx = this.ctx;
-    const w = this.width;
-    const h = this.height;
+    const vp = computeSceneViewport(this.width, this.height);
+    const reducedMotion = detectReducedMotion();
 
-    this.drawSeaBackground(ctx, w, h, frame.tick + alpha * (meta.every ?? 60));
+    const clampedAlpha = Number.isFinite(alpha) ? Math.max(0, Math.min(1, alpha)) : 0;
+    const tickSpan = Math.max(0, nextFrame.tick - frame.tick);
+    const continuousTick = frame.tick + clampedAlpha * (tickSpan > 0 ? tickSpan : meta.every ?? 60);
+    const animPhase = reducedMotion ? 0 : continuousTick * 0.08;
 
-    // Auto-scale isometric world so Home Island + Sea Lane + Oris Harbor fit cleanly.
-    const worldSpanX = 18 * (TILE_WIDTH / 2) + 180;
-    const worldSpanY = 17 * (TILE_HEIGHT / 2) + 170;
-    const scale = Math.min(1.15, Math.max(0.55, Math.min(w / worldSpanX, h / worldSpanY)));
+    // 1. Sunset sky, mountains, glowing sun, and reflective deep ocean
+    this.drawBackdrop(ctx, vp, animPhase, reducedMotion);
 
-    const tileW = TILE_WIDTH * scale;
-    const tileH = TILE_HEIGHT * scale;
-
-    // Anchor tile (0,0) in upper-left-middle so Home Island sits on left-center
-    // and Oris Island sits on right-center.
-    const centerIso = tileToScreen(6.2, 2.2, 0, 0, tileW, tileH);
-    const originX = w * 0.5 - centerIso.x;
-    const originY = h * 0.48 - centerIso.y;
-
-    // 1. Draw Home Island terrain (64x32 scaled isometric 2:1)
-    this.drawIslandTerrain(ctx, 0, 0, HOME_COLS, HOME_ROWS, originX, originY, tileW, tileH, 'home');
-
-    // 2. Draw Home Harbor pier on east edge of Home Island
-    const homeDock = tileToScreen(HOME_COLS - 0.1, 2, originX, originY, tileW, tileH);
-    this.drawPier(ctx, homeDock.x, homeDock.y, scale, 'Cảng Nhà');
-
-    // 3. Draw Oris Island & Oris Harbor pier
-    this.drawIslandTerrain(
-      ctx,
-      ORIS_OFFSET_X,
-      ORIS_OFFSET_Y,
-      ORIS_COLS,
-      ORIS_ROWS,
-      originX,
-      originY,
-      tileW,
-      tileH,
-      'oris'
-    );
-    const orisDock = tileToScreen(ORIS_OFFSET_X - 0.8, 1.5, originX, originY, tileW, tileH);
-    this.drawPier(ctx, orisDock.x, orisDock.y, scale, 'Cảng Oris');
-    this.drawOrisTownHall(ctx, ORIS_OFFSET_X + 1, ORIS_OFFSET_Y + 1, originX, originY, tileW, tileH, scale, frame, meta);
-
-    // 4. Draw maritime shipping route between Home Harbor and Oris Harbor
-    this.drawSeaRoute(ctx, homeDock.x + 18 * scale, homeDock.y, orisDock.x - 18 * scale, orisDock.y);
-
-    // 5. Draw player buildings (sorted back-to-front by tileX + tileY)
-    const placed = resolveBuildingVisualPositions(frame.buildings, HOME_COLS, HOME_ROWS);
-    placed.sort((a, b) => a.drawTileX + a.drawTileY - (b.drawTileX + b.drawTileY));
-    for (const item of placed) {
-      this.drawBuilding(ctx, item, originX, originY, tileW, tileH, scale);
-    }
-
-    // 6. Draw ship with smooth interpolation between frame and nextFrame
-    const shipInterp = interpolateShipProgress(
+    // 2. Maritime shipping lanes (outbound & inbound separation) + channel buoys
+    const shipMotion = resolveShipMotionState(
       frame.ship,
       nextFrame.ship,
-      alpha,
+      clampedAlpha,
       meta.portDistanceTicks
     );
-    if (shipInterp.progress !== null && frame.ship) {
-      const startX = homeDock.x + 22 * scale;
-      const startY = homeDock.y + 4 * scale;
-      const endX = orisDock.x - 22 * scale;
-      const endY = orisDock.y + 4 * scale;
-      const t = shipInterp.progress;
-      // Gentle sea arc for visual clarity
-      const arcOffset = Math.sin(t * Math.PI) * 14 * scale;
-      const sx = startX + (endX - startX) * t;
-      const sy = startY + (endY - startY) * t - arcOffset;
-      this.drawShip(ctx, sx, sy, scale, shipInterp.headingToOris, frame.ship.cargoTotal, frame.ship.capacity);
+    this.drawMaritimeLanes(ctx, vp, shipMotion.headingToOris, shipMotion.isMoving);
+    for (let i = 0; i < CHANNEL_BUOYS.length; i++) {
+      const b = CHANNEL_BUOYS[i];
+      drawChannelBuoy(ctx, b.pos, b.color, vp, animPhase, reducedMotion);
     }
 
-    // 7. Draw compact Population + Level mini-chart overlay (bottom-left of canvas)
-    this.drawPopulationMiniCard(ctx, frame, populationSeries, 14, h - 108);
+    // 3. Oris Island + Lighthouse rocky headland + Citadel + Oris Pier
+    drawLighthouseHeadland(ctx, vp, animPhase, reducedMotion);
+    this.drawIslandPlatform(ctx, ORIS_OFFSET_X, ORIS_OFFSET_Y, ORIS_COLS, ORIS_ROWS, vp, 'oris', animPhase, reducedMotion);
+    drawOrisCitadel(ctx, vp, animPhase, reducedMotion);
+    drawHarborPier(ctx, 'oris', vp, animPhase, reducedMotion);
 
-    // 8. Draw compact map legend (top-left of canvas)
-    this.drawMapLegend(ctx, frame, 14, 14);
+    // 4. Home Island + Coastal Props + Player Buildings + Home Beacon + Home Pier
+    this.drawIslandPlatform(ctx, 0, 0, HOME_COLS, HOME_ROWS, vp, 'home', animPhase, reducedMotion);
+    drawHomeBeacon(ctx, vp, animPhase, reducedMotion);
+
+    const placed = resolveBuildingVisualPositions(frame.buildings, HOME_COLS, HOME_ROWS);
+    const occupiedTiles = new Set<string>();
+    for (let i = 0; i < placed.length; i++) {
+      occupiedTiles.add(`${placed[i].drawTileX},${placed[i].drawTileY}`);
+    }
+
+    // Painter's depth order across Home Island buildings and perimeter coastal trees
+    type DepthItem =
+      | { kind: 'building'; depth: number; placed: PlacedBuilding }
+      | { kind: 'tree'; depth: number; tx: number; ty: number };
+
+    const depthItems: DepthItem[] = [];
+    for (let i = 0; i < placed.length; i++) {
+      const item = placed[i];
+      depthItems.push({
+        kind: 'building',
+        depth: item.drawTileX + item.drawTileY,
+        placed: item,
+      });
+    }
+    for (let i = 0; i < HOME_DECOR_TREES.length; i++) {
+      const t = HOME_DECOR_TREES[i];
+      if (!occupiedTiles.has(`${t.tx},${t.ty}`)) {
+        depthItems.push({ kind: 'tree', depth: t.tx + t.ty, tx: t.tx, ty: t.ty });
+      }
+    }
+    depthItems.sort((a, b) => a.depth - b.depth);
+
+    const labelAnchors: BuildingLabelAnchor[] = [];
+    for (let i = 0; i < depthItems.length; i++) {
+      const item = depthItems[i];
+      if (item.kind === 'tree') {
+        const pt = worldToScreen(isoWorld(item.tx, item.ty), vp);
+        drawPineTree(ctx, pt.x, pt.y, vp.scale * 0.92);
+      } else {
+        labelAnchors.push(drawProductionBuilding(ctx, item.placed, vp, animPhase, reducedMotion));
+      }
+    }
+
+    // Warm street lamps along the harbor promenade road
+    for (let i = 0; i < HOME_ROAD_LANTERNS.length; i++) {
+      const l = HOME_ROAD_LANTERNS[i];
+      const pt = worldToScreen(isoWorld(l.tx, l.ty), vp);
+      drawStreetLantern(ctx, pt.x, pt.y, vp.scale, animPhase, reducedMotion);
+    }
+
+    drawHarborPier(ctx, 'home', vp, animPhase, reducedMotion);
+
+    // 5. Merchant Ship (exact verified hull pose along outbound/inbound sea lane)
+    if (shipMotion.progress !== null && frame.ship) {
+      const pose = evaluateShipPose(shipMotion.progress, shipMotion.headingToOris);
+      drawMerchantShip(ctx, frame.ship, shipMotion, pose, vp, animPhase, reducedMotion);
+    }
+
+    // 6. Collision-free building tags & clean diegetic port banners (no HUD duplication)
+    drawBuildingLabelPills(ctx, labelAnchors, vp);
+    this.drawPortBanner(ctx, HOME_PIER_ANCHOR, 'Cảng Nhà', 'home', vp);
+    this.drawPortBanner(ctx, ORIS_PIER_ANCHOR, 'Cảng Oris', 'oris', vp);
   }
 
-  private drawSeaBackground(
-    ctx: CanvasRenderingContext2D,
-    w: number,
-    h: number,
-    phaseTick: number
-  ): void {
-    const grad = ctx.createLinearGradient(0, 0, 0, h);
-    grad.addColorStop(0, PALETTE.sea);
-    grad.addColorStop(1, PALETTE.seaDeep);
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, w, h);
+  private getOrCreateGradients(ctx: CanvasRenderingContext2D, vp: SceneViewport): CachedGradients {
+    if (
+      this.cachedGradients &&
+      this.cachedGradients.width === vp.width &&
+      this.cachedGradients.height === vp.height &&
+      Math.abs(this.cachedGradients.horizonY - vp.horizonY) < 0.5
+    ) {
+      return this.cachedGradients;
+    }
 
-    // Subtle deterministic wave dashes
+    const sky = ctx.createLinearGradient(0, 0, 0, vp.horizonY);
+    sky.addColorStop(0, PALETTE.skyZenith);
+    sky.addColorStop(0.38, PALETTE.skyUpper);
+    sky.addColorStop(0.72, PALETTE.skyMid);
+    sky.addColorStop(0.92, PALETTE.coral);
+    sky.addColorStop(1, PALETTE.creamWarm);
+
+    const ocean = ctx.createLinearGradient(0, vp.horizonY, 0, vp.height);
+    ocean.addColorStop(0, '#3a345c');
+    ocean.addColorStop(0.14, '#1b3759');
+    ocean.addColorStop(0.42, PALETTE.ocean);
+    ocean.addColorStop(1, PALETTE.oceanDeep);
+
+    this.cachedGradients = {
+      width: vp.width,
+      height: vp.height,
+      horizonY: vp.horizonY,
+      sky,
+      ocean,
+    };
+    return this.cachedGradients;
+  }
+
+  private drawBackdrop(
+    ctx: CanvasRenderingContext2D,
+    vp: SceneViewport,
+    animPhase: number,
+    reducedMotion: boolean
+  ): void {
+    const grads = this.getOrCreateGradients(ctx, vp);
+    const { width: w, height: h, horizonY, scale: s } = vp;
+
+    // Twilight sunset sky
+    ctx.fillStyle = grads.sky;
+    ctx.fillRect(0, 0, w, horizonY + 2);
+
+    // Subtle twilight stars in upper indigo band
+    for (let i = 0; i < SKY_STARS.length; i++) {
+      const star = SKY_STARS[i];
+      const twinkle = reducedMotion ? 1 : 0.78 + 0.22 * Math.sin(animPhase * 0.9 + i * 1.7);
+      ctx.fillStyle = `rgba(255, 241, 207, ${star.a * twinkle})`;
+      ctx.beginPath();
+      ctx.arc(star.u * w, star.v * horizonY, star.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Setting sun centered over the open sea strait between Home & Oris
+    const sunWorldX = 330;
+    const sunX = vp.originX + sunWorldX * s;
+    const sunR = Math.max(16, Math.min(44, 34 * s));
+    const sunY = horizonY - sunR * 0.34;
+
+    // Warm atmospheric sun halo
+    const sunHalo = ctx.createRadialGradient(sunX, sunY, sunR * 0.3, sunX, sunY, sunR * 4.2);
+    sunHalo.addColorStop(0, 'rgba(255, 241, 207, 0.75)');
+    sunHalo.addColorStop(0.32, 'rgba(255, 137, 107, 0.38)');
+    sunHalo.addColorStop(0.7, 'rgba(255, 137, 107, 0.08)');
+    sunHalo.addColorStop(1, 'rgba(48, 41, 89, 0)');
+    ctx.fillStyle = sunHalo;
+    ctx.beginPath();
+    ctx.arc(sunX, sunY, sunR * 4.2, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Sun disc clipped cleanly at horizon
     ctx.save();
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.24)';
-    ctx.lineWidth = 1.5;
-    const shift = (phaseTick * 0.15) % 44;
-    for (let y = 26; y < h; y += 38) {
-      const rowOffset = (y % 76) * 0.5;
-      for (let x = -44 + ((shift + rowOffset) % 44); x < w + 44; x += 68) {
+    ctx.beginPath();
+    ctx.rect(0, 0, w, horizonY);
+    ctx.clip();
+    const discGrad = ctx.createLinearGradient(sunX, sunY - sunR, sunX, horizonY);
+    discGrad.addColorStop(0, PALETTE.cream);
+    discGrad.addColorStop(0.7, '#ffe0a8');
+    discGrad.addColorStop(1, PALETTE.coral);
+    ctx.fillStyle = discGrad;
+    ctx.beginPath();
+    ctx.arc(sunX, sunY, sunR, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Soft sculpted sunset clouds
+    this.drawDuskCloud(ctx, w * 0.24, horizonY * 0.38, Math.max(66, 108 * s), Math.max(11, 16 * s));
+    this.drawDuskCloud(ctx, w * 0.72, horizonY * 0.3, Math.max(76, 126 * s), Math.max(12, 18 * s));
+    this.drawDuskCloud(ctx, w * 0.85, horizonY * 0.56, Math.max(48, 78 * s), Math.max(8, 12 * s));
+
+    // Distant twilight seabirds silhouetted near the glowing sun
+    this.drawDistantBirds(ctx, sunX - sunR * 2.1, horizonY - sunR * 1.15, Math.max(0.75, s), animPhase, reducedMotion);
+
+    // Distant layered indigo coastal mountain silhouettes framing the sun gap
+    this.drawHorizonMountains(ctx, w, horizonY, sunX, sunR);
+    ctx.restore();
+
+    // Deep maritime ocean body
+    ctx.fillStyle = grads.ocean;
+    ctx.fillRect(0, horizonY, w, h - horizonY);
+
+    // Warm horizon reflection glow band
+    const reflGrad = ctx.createRadialGradient(
+      sunX,
+      horizonY + 8,
+      sunR * 0.2,
+      sunX,
+      horizonY + (h - horizonY) * 0.36,
+      Math.max(w * 0.42, 220)
+    );
+    reflGrad.addColorStop(0, 'rgba(255, 198, 145, 0.34)');
+    reflGrad.addColorStop(0.45, 'rgba(255, 137, 107, 0.14)');
+    reflGrad.addColorStop(1, 'rgba(16, 41, 68, 0)');
+    ctx.fillStyle = reflGrad;
+    ctx.fillRect(0, horizonY, w, h - horizonY);
+
+    // Crisp horizon highlight line
+    ctx.strokeStyle = 'rgba(255, 241, 207, 0.42)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(0, horizonY + 0.5);
+    ctx.lineTo(w, horizonY + 0.5);
+    ctx.stroke();
+
+    // Shimmering sunset reflection bars dancing down the channel
+    const waterH = Math.max(40, h - horizonY);
+    const barCount = 15;
+    for (let i = 0; i < barCount; i++) {
+      const frac = (i + 0.6) / barCount;
+      const y = horizonY + Math.pow(frac, 1.38) * waterH * 0.88;
+      const sway = reducedMotion ? 0 : Math.sin(animPhase * 1.3 + i * 1.1) * (4 + frac * 7);
+      const halfSpan = Math.max(8, (1.15 - frac * 0.65) * sunR * 1.25 * (0.75 + 0.25 * Math.cos(i * 2.1)));
+      const alpha = (1 - frac * 0.72) * 0.48;
+
+      ctx.strokeStyle = i % 3 === 0 ? `rgba(255, 241, 207, ${alpha})` : `rgba(255, 137, 107, ${alpha * 0.85})`;
+      ctx.lineWidth = Math.max(1, (1.1 + frac * 1.3) * Math.min(1.1, s + 0.2));
+      ctx.beginPath();
+      ctx.moveTo(sunX - halfSpan + sway, y);
+      ctx.lineTo(sunX + halfSpan + sway, y);
+      ctx.stroke();
+    }
+
+    // Restrained cool teal ambient wave dashes in deep shadow zones
+    ctx.strokeStyle = 'rgba(102, 229, 220, 0.13)';
+    ctx.lineWidth = 1.1;
+    const drift = reducedMotion ? 0 : (animPhase * 4.5) % 64;
+    const rowStep = Math.max(26, Math.round(34 * Math.max(0.7, s)));
+    for (let y = horizonY + 22; y < h - 10; y += rowStep) {
+      const offset = ((y * 17) % 64) + drift;
+      for (let x = -64 + (offset % 64); x < w + 64; x += 86) {
         ctx.beginPath();
         ctx.moveTo(x, y);
-        ctx.quadraticCurveTo(x + 10, y - 3, x + 20, y);
+        ctx.lineTo(x + 18, y);
         ctx.stroke();
       }
+    }
+  }
+
+  private drawDuskCloud(
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+    w: number,
+    h: number
+  ): void {
+    ctx.save();
+    // Multi-lobed sculpted twilight cumulus silhouette with flat sunlit base
+    const baseY = cy + h * 0.35;
+    ctx.fillStyle = 'rgba(48, 41, 89, 0.56)';
+    ctx.beginPath();
+    ctx.moveTo(cx - w * 0.5, baseY);
+    ctx.quadraticCurveTo(cx - w * 0.44, cy - h * 0.1, cx - w * 0.26, cy - h * 0.05);
+    ctx.quadraticCurveTo(cx - w * 0.14, cy - h * 0.72, cx + w * 0.06, cy - h * 0.58);
+    ctx.quadraticCurveTo(cx + w * 0.24, cy - h * 0.82, cx + w * 0.34, cy - h * 0.12);
+    ctx.quadraticCurveTo(cx + w * 0.48, cy - h * 0.12, cx + w * 0.5, baseY);
+    ctx.closePath();
+    ctx.fill();
+
+    // Warm coral-cream sunset underlight ribbon along cloud underside
+    ctx.fillStyle = 'rgba(255, 137, 107, 0.38)';
+    drawRoundedPill(ctx, cx - w * 0.46, baseY - h * 0.22, w * 0.92, h * 0.24, h * 0.12);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(255, 241, 207, 0.26)';
+    drawRoundedPill(ctx, cx - w * 0.32, baseY - h * 0.1, w * 0.64, h * 0.12, h * 0.06);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  private drawDistantBirds(
+    ctx: CanvasRenderingContext2D,
+    bx: number,
+    by: number,
+    s: number,
+    animPhase: number,
+    reducedMotion: boolean
+  ): void {
+    const offsets = [
+      { dx: 0, dy: 0, size: 4.5 },
+      { dx: 13, dy: -6, size: 3.8 },
+      { dx: 24, dy: 3, size: 3.4 },
+      { dx: -11, dy: 7, size: 3.1 },
+    ];
+    ctx.save();
+    ctx.strokeStyle = 'rgba(48, 41, 89, 0.78)';
+    ctx.lineWidth = Math.max(1, 1.3 * s);
+    ctx.lineCap = 'round';
+    for (let i = 0; i < offsets.length; i++) {
+      const b = offsets[i];
+      const flap = reducedMotion ? 0 : Math.sin(animPhase * 2.8 + i * 1.4) * 1.4 * s;
+      const x = bx + b.dx * s;
+      const y = by + b.dy * s;
+      const w = b.size * s;
+      ctx.beginPath();
+      ctx.moveTo(x - w, y + flap);
+      ctx.quadraticCurveTo(x - w * 0.45, y - w * 0.48, x, y);
+      ctx.quadraticCurveTo(x + w * 0.45, y - w * 0.48, x + w, y + flap);
+      ctx.stroke();
     }
     ctx.restore();
   }
 
-  private drawIslandTerrain(
+  private drawHorizonMountains(
+    ctx: CanvasRenderingContext2D,
+    w: number,
+    horizonY: number,
+    sunX: number,
+    sunR: number
+  ): void {
+    const gapL = Math.max(0, sunX - sunR * 1.45);
+    const gapR = Math.min(w, sunX + sunR * 1.45);
+
+    // Back far ridge (left)
+    ctx.fillStyle = PALETTE.mountainFar;
+    ctx.beginPath();
+    ctx.moveTo(0, horizonY);
+    ctx.lineTo(0, horizonY - 22);
+    ctx.lineTo(gapL * 0.34, horizonY - 34);
+    ctx.lineTo(gapL * 0.68, horizonY - 26);
+    ctx.lineTo(gapL, horizonY);
+    ctx.closePath();
+    ctx.fill();
+
+    // Back far ridge (right)
+    ctx.beginPath();
+    ctx.moveTo(gapR, horizonY);
+    ctx.lineTo(gapR + (w - gapR) * 0.35, horizonY - 38);
+    ctx.lineTo(gapR + (w - gapR) * 0.72, horizonY - 24);
+    ctx.lineTo(w, horizonY - 30);
+    ctx.lineTo(w, horizonY);
+    ctx.closePath();
+    ctx.fill();
+
+    // Near ridge with subtle coral rim on sun-facing slopes
+    ctx.fillStyle = PALETTE.mountainNear;
+    ctx.beginPath();
+    ctx.moveTo(0, horizonY);
+    ctx.lineTo(gapL * 0.22, horizonY - 15);
+    ctx.lineTo(gapL * 0.56, horizonY - 21);
+    ctx.lineTo(gapL * 0.92, horizonY);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.moveTo(gapR + (w - gapR) * 0.06, horizonY);
+    ctx.lineTo(gapR + (w - gapR) * 0.44, horizonY - 24);
+    ctx.lineTo(gapR + (w - gapR) * 0.85, horizonY - 14);
+    ctx.lineTo(w, horizonY);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  private drawMaritimeLanes(
+    ctx: CanvasRenderingContext2D,
+    vp: SceneViewport,
+    headingToOris: boolean,
+    isMoving: boolean
+  ): void {
+    const s = vp.scale;
+    const drawLane = (samples: readonly { x: number; y: number }[], active: boolean, strokeColor: string) => {
+      ctx.save();
+      ctx.strokeStyle = strokeColor;
+      ctx.globalAlpha = active ? 0.62 : 0.24;
+      ctx.lineWidth = Math.max(1.2, (active ? 2.1 : 1.3) * s);
+      ctx.setLineDash([6 * s, 6 * s]);
+      ctx.beginPath();
+      for (let i = 0; i < samples.length; i++) {
+        const p = worldToScreen(samples[i], vp);
+        if (i === 0) ctx.moveTo(p.x, p.y);
+        else ctx.lineTo(p.x, p.y);
+      }
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Subtle directional chevron midpoint
+      const midIdx = Math.floor(samples.length / 2);
+      const pPrev = worldToScreen(samples[midIdx - 1], vp);
+      const pMid = worldToScreen(samples[midIdx], vp);
+      const ang = Math.atan2(pMid.y - pPrev.y, pMid.x - pPrev.x);
+      const chev = 5 * s;
+      ctx.beginPath();
+      ctx.moveTo(pMid.x - Math.cos(ang - 0.55) * chev, pMid.y - Math.sin(ang - 0.55) * chev);
+      ctx.lineTo(pMid.x, pMid.y);
+      ctx.lineTo(pMid.x - Math.cos(ang + 0.55) * chev, pMid.y - Math.sin(ang + 0.55) * chev);
+      ctx.stroke();
+      ctx.restore();
+    };
+
+    drawLane(OUTBOUND_SAMPLES, headingToOris || !isMoving, PALETTE.cream);
+    drawLane(INBOUND_SAMPLES, !headingToOris && isMoving, PALETTE.teal);
+  }
+
+  private drawIslandPlatform(
     ctx: CanvasRenderingContext2D,
     offsetX: number,
     offsetY: number,
     cols: number,
     rows: number,
-    originX: number,
-    originY: number,
-    tileW: number,
-    tileH: number,
-    kind: 'home' | 'oris'
+    vp: SceneViewport,
+    kind: 'home' | 'oris',
+    animPhase: number,
+    reducedMotion: boolean
   ): void {
-    const cliffH = tileH * 0.34;
+    const s = vp.scale;
+    const tileW = TILE_WIDTH * s;
+    const tileH = TILE_HEIGHT * s;
+    const cliffH = ISLAND_CLIFF_HEIGHT * s;
+
+    const topC = worldToScreen(isoWorld(offsetX - 0.5, offsetY - 0.5), vp);
+    const rightC = worldToScreen(isoWorld(offsetX + cols - 0.5, offsetY - 0.5), vp);
+    const bottomC = worldToScreen(isoWorld(offsetX + cols - 0.5, offsetY + rows - 0.5), vp);
+    const leftC = worldToScreen(isoWorld(offsetX - 0.5, offsetY + rows - 0.5), vp);
+
+    ctx.save();
+
+    // 1. Subtle underwater turquoise shelf & restrained shoreline foam
+    const foamPulse = reducedMotion ? 0 : Math.sin(animPhase * 1.4 + (kind === 'home' ? 0 : 2.1)) * 1.6 * s;
+    const pad = 7 * s + foamPulse;
+    ctx.beginPath();
+    ctx.moveTo(topC.x, topC.y - pad * 0.45);
+    ctx.lineTo(rightC.x + pad, rightC.y + cliffH * 0.45);
+    ctx.lineTo(rightC.x + pad * 0.9, rightC.y + cliffH + pad * 0.4);
+    ctx.lineTo(bottomC.x, bottomC.y + cliffH + pad * 0.72);
+    ctx.lineTo(leftC.x - pad * 0.9, leftC.y + cliffH + pad * 0.4);
+    ctx.lineTo(leftC.x - pad, leftC.y + cliffH * 0.45);
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(102, 229, 220, 0.14)';
+    ctx.fill();
+
+    // Restrained crisp foam line along submerged front cliffs
+    ctx.strokeStyle = 'rgba(185, 243, 238, 0.46)';
+    ctx.lineWidth = Math.max(1.2, 2.0 * s);
+    ctx.beginPath();
+    ctx.moveTo(leftC.x - 3 * s, leftC.y + cliffH + 2 * s);
+    ctx.lineTo(bottomC.x, bottomC.y + cliffH + 3.5 * s);
+    ctx.lineTo(rightC.x + 3 * s, rightC.y + cliffH + 2 * s);
+    ctx.stroke();
+
+    // 2. Stratified 2.5D island cliff faces (left shadowed SW, right warm sunset-lit SE)
+    // Left-front cliff face
+    ctx.beginPath();
+    ctx.moveTo(leftC.x, leftC.y);
+    ctx.lineTo(bottomC.x, bottomC.y);
+    ctx.lineTo(bottomC.x, bottomC.y + cliffH);
+    ctx.lineTo(leftC.x, leftC.y + cliffH);
+    ctx.closePath();
+    ctx.fillStyle = kind === 'oris' ? '#363259' : PALETTE.cliffShade;
+    ctx.fill();
+
+    // Right-front cliff face (warmer twilight reflection)
+    ctx.beginPath();
+    ctx.moveTo(rightC.x, rightC.y);
+    ctx.lineTo(bottomC.x, bottomC.y);
+    ctx.lineTo(bottomC.x, bottomC.y + cliffH);
+    ctx.lineTo(rightC.x, rightC.y + cliffH);
+    ctx.closePath();
+    ctx.fillStyle = kind === 'oris' ? '#625b85' : PALETTE.cliffSun;
+    ctx.fill();
+
+    // Horizontal cliff rock/masonry strata line
+    ctx.strokeStyle = 'rgba(16, 41, 68, 0.35)';
+    ctx.lineWidth = Math.max(1, 1.3 * s);
+    ctx.beginPath();
+    ctx.moveTo(leftC.x, leftC.y + cliffH * 0.55);
+    ctx.lineTo(bottomC.x, bottomC.y + cliffH * 0.55);
+    ctx.lineTo(rightC.x, rightC.y + cliffH * 0.55);
+    ctx.stroke();
+
+    // 3. Isometric 2:1 tiles on top surface
+    const hw = tileW / 2;
+    const hh = tileH / 2;
     for (let y = 0; y < rows; y++) {
       for (let x = 0; x < cols; x++) {
-        const tx = offsetX + x;
-        const ty = offsetY + y;
-        const pt = tileToScreen(tx, ty, originX, originY, tileW, tileH);
-
-        const isEdge = x === 0 || y === 0 || x === cols - 1 || y === rows - 1;
+        const pt = worldToScreen(isoWorld(offsetX + x, offsetY + y), vp);
         let fill: string;
         if (kind === 'oris') {
-          fill = isEdge ? PALETTE.land : '#DCE775';
+          const isQuay = y === rows - 1 || x === 0;
+          fill = isQuay ? '#c4b7a3' : (x + y) % 2 === 0 ? '#dbd0bd' : '#cfc3b0';
         } else {
-          const isRoad = y === 2 || x === cols - 1;
-          fill = isRoad ? PALETTE.land : (x + y) % 2 === 0 ? PALETTE.grass : PALETTE.grassAlt;
+          const isHarborRoad = y === 2 || (x === cols - 1 && y >= 1 && y <= 4);
+          if (isHarborRoad) {
+            fill = (x + y) % 2 === 0 ? PALETTE.road : '#bfa582';
+          } else {
+            fill = (x + y) % 2 === 0 ? PALETTE.grass : PALETTE.grassAlt;
+          }
         }
 
-        // Draw sandy cliff thickness on front edges
-        if (x === cols - 1 || y === rows - 1) {
-          this.drawTileCliff(ctx, pt.x, pt.y, tileW, tileH, cliffH);
-        }
-        this.drawIsoDiamond(ctx, pt.x, pt.y, tileW, tileH, fill, 'rgba(55, 71, 79, 0.14)');
-      }
-    }
-  }
-
-  private drawIsoDiamond(
-    ctx: CanvasRenderingContext2D,
-    cx: number,
-    cy: number,
-    tileW: number,
-    tileH: number,
-    fill: string,
-    stroke: string
-  ): void {
-    const hw = tileW / 2;
-    const hh = tileH / 2;
-    ctx.beginPath();
-    ctx.moveTo(cx, cy - hh);
-    ctx.lineTo(cx + hw, cy);
-    ctx.lineTo(cx, cy + hh);
-    ctx.lineTo(cx - hw, cy);
-    ctx.closePath();
-    ctx.fillStyle = fill;
-    ctx.fill();
-    ctx.strokeStyle = stroke;
-    ctx.lineWidth = 1;
-    ctx.stroke();
-  }
-
-  private drawTileCliff(
-    ctx: CanvasRenderingContext2D,
-    cx: number,
-    cy: number,
-    tileW: number,
-    tileH: number,
-    cliffH: number
-  ): void {
-    const hw = tileW / 2;
-    const hh = tileH / 2;
-    // Left-front face
-    ctx.beginPath();
-    ctx.moveTo(cx - hw, cy);
-    ctx.lineTo(cx, cy + hh);
-    ctx.lineTo(cx, cy + hh + cliffH);
-    ctx.lineTo(cx - hw, cy + cliffH);
-    ctx.closePath();
-    ctx.fillStyle = PALETTE.landShadow;
-    ctx.fill();
-
-    // Right-front face
-    ctx.beginPath();
-    ctx.moveTo(cx + hw, cy);
-    ctx.lineTo(cx, cy + hh);
-    ctx.lineTo(cx, cy + hh + cliffH);
-    ctx.lineTo(cx + hw, cy + cliffH);
-    ctx.closePath();
-    ctx.fillStyle = '#C7AF82';
-    ctx.fill();
-  }
-
-  private drawPier(
-    ctx: CanvasRenderingContext2D,
-    cx: number,
-    cy: number,
-    scale: number,
-    label: string
-  ): void {
-    ctx.save();
-    const w = 34 * scale;
-    const h = 14 * scale;
-    ctx.fillStyle = PALETTE.wood;
-    ctx.strokeStyle = PALETTE.woodDark;
-    ctx.lineWidth = 1.5;
-    this.roundRect(ctx, cx - w / 2, cy - h / 2, w, h, 3 * scale);
-    ctx.fill();
-    ctx.stroke();
-
-    // Planks
-    ctx.strokeStyle = PALETTE.woodLight;
-    ctx.lineWidth = 1;
-    for (let dx = -w / 2 + 6 * scale; dx < w / 2 - 2 * scale; dx += 6 * scale) {
-      ctx.beginPath();
-      ctx.moveTo(cx + dx, cy - h / 2 + 2);
-      ctx.lineTo(cx + dx, cy + h / 2 - 2);
-      ctx.stroke();
-    }
-
-    // Label pill
-    ctx.font = `700 ${Math.max(10, Math.round(11 * scale))}px system-ui, sans-serif`;
-    const textW = ctx.measureText(label).width;
-    const padX = 6;
-    const pillW = textW + padX * 2;
-    const pillH = 18;
-    const py = cy + h / 2 + 6;
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
-    this.roundRect(ctx, cx - pillW / 2, py, pillW, pillH, 9);
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(55, 71, 79, 0.25)';
-    ctx.stroke();
-    ctx.fillStyle = PALETTE.text;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(label, cx, py + pillH / 2);
-    ctx.restore();
-  }
-
-  private drawOrisTownHall(
-    ctx: CanvasRenderingContext2D,
-    tileX: number,
-    tileY: number,
-    originX: number,
-    originY: number,
-    tileW: number,
-    tileH: number,
-    scale: number,
-    frame: FrameViewModel,
-    meta: ReplayMeta
-  ): void {
-    const pt = tileToScreen(tileX, tileY, originX, originY, tileW, tileH);
-    const bw = tileW * 0.72;
-    const bh = tileH * 0.72;
-    const extrude = 34 * scale;
-
-    this.drawIsoBox(ctx, pt.x, pt.y, bw, bh, extrude, PALETTE.orisRoof, PALETTE.orisWall, '#CFD8DC');
-
-    // Flag on top
-    ctx.save();
-    ctx.strokeStyle = PALETTE.woodDark;
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(pt.x, pt.y - extrude);
-    ctx.lineTo(pt.x, pt.y - extrude - 16 * scale);
-    ctx.stroke();
-
-    ctx.fillStyle = PALETTE.accent;
-    ctx.beginPath();
-    ctx.moveTo(pt.x, pt.y - extrude - 16 * scale);
-    ctx.lineTo(pt.x + 12 * scale, pt.y - extrude - 12 * scale);
-    ctx.lineTo(pt.x, pt.y - extrude - 8 * scale);
-    ctx.closePath();
-    ctx.fill();
-
-    const treasuryText = `Oris · ${formatGoldFromMg(frame.oris.treasuryGoldMg, meta.goldScale, 0)}g`;
-    ctx.font = `700 ${Math.max(10, Math.round(11 * scale))}px system-ui, sans-serif`;
-    const tw = ctx.measureText(treasuryText).width + 12;
-    const labelY = pt.y - extrude - 32 * scale;
-    ctx.fillStyle = 'rgba(55, 71, 79, 0.88)';
-    this.roundRect(ctx, pt.x - tw / 2, labelY, tw, 18, 6);
-    ctx.fill();
-    ctx.fillStyle = PALETTE.white;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(treasuryText, pt.x, labelY + 9);
-    ctx.restore();
-  }
-
-  private drawBuilding(
-    ctx: CanvasRenderingContext2D,
-    placed: PlacedBuilding,
-    originX: number,
-    originY: number,
-    tileW: number,
-    tileH: number,
-    scale: number
-  ): void {
-    const { building, drawTileX, drawTileY } = placed;
-    const style = getBuildingStyle(building.id);
-    const pt = tileToScreen(drawTileX, drawTileY, originX, originY, tileW, tileH);
-
-    const bw = tileW * 0.68;
-    const bh = tileH * 0.68;
-    const extrude = style.height * scale;
-
-    this.drawIsoBox(ctx, pt.x, pt.y, bw, bh, extrude, style.top, style.left, style.right);
-
-    // Small roof ridge accent
-    ctx.save();
-    ctx.fillStyle = style.roofAccent;
-    ctx.beginPath();
-    ctx.arc(pt.x, pt.y - extrude, 3.2 * scale, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Label pill above building
-    const fontSize = Math.max(9, Math.round(10 * scale));
-    ctx.font = `700 ${fontSize}px system-ui, sans-serif`;
-    const workerTag = building.workerCount !== null ? ` (${building.workerCount}w)` : '';
-    const text = `${style.shortLabel}${workerTag}`;
-    const textW = ctx.measureText(text).width + 8;
-    const pillH = fontSize + 5;
-    const py = pt.y - extrude - pillH - 4 * scale;
-
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
-    this.roundRect(ctx, pt.x - textW / 2, py, textW, pillH, 4);
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(55, 71, 79, 0.25)';
-    ctx.lineWidth = 1;
-    ctx.stroke();
-
-    ctx.fillStyle = PALETTE.text;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(text, pt.x, py + pillH / 2);
-
-    // Tiny production progress bar if available
-    if (building.progress !== null && building.progress > 0) {
-      const clamped = Math.max(0, Math.min(1, building.progress));
-      const barW = 24 * scale;
-      const barH = 3.5;
-      const bx = pt.x - barW / 2;
-      const by = pt.y + bh * 0.45;
-      ctx.fillStyle = 'rgba(55, 71, 79, 0.35)';
-      ctx.fillRect(bx, by, barW, barH);
-      ctx.fillStyle = PALETTE.wheat;
-      ctx.fillRect(bx, by, barW * clamped, barH);
-    }
-    ctx.restore();
-  }
-
-  private drawIsoBox(
-    ctx: CanvasRenderingContext2D,
-    cx: number,
-    cy: number,
-    bw: number,
-    bh: number,
-    height: number,
-    topColor: string,
-    leftColor: string,
-    rightColor: string
-  ): void {
-    const hw = bw / 2;
-    const hh = bh / 2;
-
-    // Left face
-    ctx.beginPath();
-    ctx.moveTo(cx - hw, cy);
-    ctx.lineTo(cx, cy + hh);
-    ctx.lineTo(cx, cy + hh - height);
-    ctx.lineTo(cx - hw, cy - height);
-    ctx.closePath();
-    ctx.fillStyle = leftColor;
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(55, 71, 79, 0.35)';
-    ctx.lineWidth = 1;
-    ctx.stroke();
-
-    // Right face
-    ctx.beginPath();
-    ctx.moveTo(cx + hw, cy);
-    ctx.lineTo(cx, cy + hh);
-    ctx.lineTo(cx, cy + hh - height);
-    ctx.lineTo(cx + hw, cy - height);
-    ctx.closePath();
-    ctx.fillStyle = rightColor;
-    ctx.fill();
-    ctx.stroke();
-
-    // Top face
-    ctx.beginPath();
-    ctx.moveTo(cx, cy - hh - height);
-    ctx.lineTo(cx + hw, cy - height);
-    ctx.lineTo(cx, cy + hh - height);
-    ctx.lineTo(cx - hw, cy - height);
-    ctx.closePath();
-    ctx.fillStyle = topColor;
-    ctx.fill();
-    ctx.stroke();
-  }
-
-  private drawSeaRoute(
-    ctx: CanvasRenderingContext2D,
-    x1: number,
-    y1: number,
-    x2: number,
-    y2: number
-  ): void {
-    ctx.save();
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.72)';
-    ctx.lineWidth = 2;
-    ctx.setLineDash([6, 6]);
-    ctx.beginPath();
-    ctx.moveTo(x1, y1);
-    const midX = (x1 + x2) / 2;
-    const midY = (y1 + y2) / 2 - 14;
-    ctx.quadraticCurveTo(midX, midY, x2, y2);
-    ctx.stroke();
-    ctx.restore();
-  }
-
-  private drawShip(
-    ctx: CanvasRenderingContext2D,
-    cx: number,
-    cy: number,
-    scale: number,
-    headingRight: boolean,
-    cargoTotal: number,
-    capacity: number | null
-  ): void {
-    ctx.save();
-    const dir = headingRight ? 1 : -1;
-
-    // Water wake ring
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.38)';
-    ctx.beginPath();
-    ctx.ellipse(cx, cy + 7 * scale, 18 * scale, 6 * scale, 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Hull
-    ctx.fillStyle = PALETTE.woodDark;
-    ctx.beginPath();
-    ctx.moveTo(cx - 15 * scale, cy);
-    ctx.lineTo(cx + 16 * scale * dir, cy);
-    ctx.lineTo(cx + 10 * scale * dir, cy + 8 * scale);
-    ctx.lineTo(cx - 11 * scale * dir, cy + 8 * scale);
-    ctx.closePath();
-    ctx.fill();
-    ctx.strokeStyle = PALETTE.text;
-    ctx.lineWidth = 1.2;
-    ctx.stroke();
-
-    // Mast
-    ctx.strokeStyle = PALETTE.wood;
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(cx, cy);
-    ctx.lineTo(cx, cy - 22 * scale);
-    ctx.stroke();
-
-    // Sail
-    ctx.fillStyle = PALETTE.sail;
-    ctx.beginPath();
-    ctx.moveTo(cx, cy - 21 * scale);
-    ctx.quadraticCurveTo(cx + 14 * scale * dir, cy - 13 * scale, cx + 11 * scale * dir, cy - 3 * scale);
-    ctx.lineTo(cx, cy - 3 * scale);
-    ctx.closePath();
-    ctx.fill();
-    ctx.strokeStyle = PALETTE.accent;
-    ctx.lineWidth = 1.2;
-    ctx.stroke();
-
-    // Cargo badge
-    const capText = capacity !== null ? `${cargoTotal}/${capacity}` : `${cargoTotal}`;
-    ctx.font = `700 ${Math.max(10, Math.round(10 * scale))}px system-ui, sans-serif`;
-    const bw = ctx.measureText(capText).width + 10;
-    const by = cy - 39 * scale;
-    ctx.fillStyle = PALETTE.accent;
-    this.roundRect(ctx, cx - bw / 2, by, bw, 16, 8);
-    ctx.fill();
-    ctx.fillStyle = PALETTE.white;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(capText, cx, by + 8);
-    ctx.restore();
-  }
-
-  private drawPopulationMiniCard(
-    ctx: CanvasRenderingContext2D,
-    frame: FrameViewModel,
-    series: readonly { tick: number; pop: number | null }[],
-    x: number,
-    y: number
-  ): void {
-    const cardW = 196;
-    const cardH = 94;
-    ctx.save();
-    ctx.fillStyle = 'rgba(255, 253, 247, 0.92)';
-    this.roundRect(ctx, x, y, cardW, cardH, 10);
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(55, 71, 79, 0.2)';
-    ctx.lineWidth = 1.2;
-    ctx.stroke();
-
-    ctx.fillStyle = PALETTE.textMuted;
-    ctx.font = '600 11px system-ui, sans-serif';
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'top';
-    ctx.fillText('DÂN SỐ & CẤP THÀNH PHỐ', x + 10, y + 8);
-
-    const popStr = formatInt(frame.cityPopulation);
-    const lvlStr = frame.cityLevel !== null ? `Cấp ${frame.cityLevel}` : 'Cấp n/a';
-    ctx.fillStyle = PALETTE.text;
-    ctx.font = '700 16px system-ui, sans-serif';
-    ctx.fillText(`${popStr}`, x + 10, y + 25);
-
-    ctx.fillStyle = PALETTE.grassEdge;
-    ctx.font = '700 12px system-ui, sans-serif';
-    ctx.textAlign = 'right';
-    ctx.fillText(lvlStr, x + cardW - 10, y + 28);
-
-    // Mini sparkline
-    const chartX = x + 10;
-    const chartY = y + 50;
-    const chartW = cardW - 20;
-    const chartH = 34;
-
-    ctx.fillStyle = 'rgba(124, 179, 66, 0.12)';
-    this.roundRect(ctx, chartX, chartY, chartW, chartH, 4);
-    ctx.fill();
-
-    const validPoints = series
-      .map((p, idx) => ({ idx, tick: p.tick, pop: p.pop }))
-      .filter((p): p is { idx: number; tick: number; pop: number } => p.pop !== null);
-
-    if (validPoints.length >= 2) {
-      const minPop = Math.min(...validPoints.map((p) => p.pop));
-      const maxPop = Math.max(...validPoints.map((p) => p.pop));
-      const range = Math.max(1, maxPop - minPop);
-      const maxIdx = Math.max(1, series.length - 1);
-
-      ctx.strokeStyle = PALETTE.grassEdge;
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      validPoints.forEach((p, i) => {
-        const px = chartX + 4 + (p.idx / maxIdx) * (chartW - 8);
-        const py = chartY + chartH - 5 - ((p.pop - minPop) / range) * (chartH - 10);
-        if (i === 0) ctx.moveTo(px, py);
-        else ctx.lineTo(px, py);
-      });
-      ctx.stroke();
-
-      // Current tick marker
-      const currentPoint = validPoints.find((p) => p.tick === frame.tick);
-      if (currentPoint) {
-        const px = chartX + 4 + (currentPoint.idx / maxIdx) * (chartW - 8);
-        const py = chartY + chartH - 5 - ((currentPoint.pop - minPop) / range) * (chartH - 10);
-        ctx.fillStyle = PALETTE.accent;
         ctx.beginPath();
-        ctx.arc(px, py, 3.5, 0, Math.PI * 2);
+        ctx.moveTo(pt.x, pt.y - hh);
+        ctx.lineTo(pt.x + hw, pt.y);
+        ctx.lineTo(pt.x, pt.y + hh);
+        ctx.lineTo(pt.x - hw, pt.y);
+        ctx.closePath();
+        ctx.fillStyle = fill;
         ctx.fill();
+        ctx.strokeStyle = 'rgba(29, 24, 59, 0.14)';
+        ctx.lineWidth = 0.85;
+        ctx.stroke();
       }
     }
-    ctx.restore();
-  }
 
-  private drawMapLegend(
-    ctx: CanvasRenderingContext2D,
-    frame: FrameViewModel,
-    x: number,
-    y: number
-  ): void {
-    const label = `Iso 2:1 (64×32) · Công trình: ${frame.buildings.length}`;
-    ctx.save();
-    ctx.font = '600 11px system-ui, sans-serif';
-    const w = ctx.measureText(label).width + 18;
-    ctx.fillStyle = 'rgba(255, 253, 247, 0.88)';
-    this.roundRect(ctx, x, y, w, 24, 12);
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(55, 71, 79, 0.18)';
-    ctx.lineWidth = 1;
-    ctx.stroke();
-    ctx.fillStyle = PALETTE.text;
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(label, x + 9, y + 12);
-    ctx.restore();
-  }
-
-  private roundRect(
-    ctx: CanvasRenderingContext2D,
-    x: number,
-    y: number,
-    w: number,
-    h: number,
-    r: number
-  ): void {
+    // 4. Warm sunset rim highlight along the north/top shoreline edges
+    ctx.strokeStyle = PALETTE.cream;
+    ctx.globalAlpha = 0.52;
+    ctx.lineWidth = Math.max(1.2, 1.8 * s);
     ctx.beginPath();
-    ctx.moveTo(x + r, y);
-    ctx.lineTo(x + w - r, y);
-    ctx.quadraticCurveTo(x + w, y, x + w, y + r);
-    ctx.lineTo(x + w, y + h - r);
-    ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
-    ctx.lineTo(x + r, y + h);
-    ctx.quadraticCurveTo(x, y + h, x, y + h - r);
-    ctx.lineTo(x, y + r);
-    ctx.quadraticCurveTo(x, y, x + r, y);
-    ctx.closePath();
+    ctx.moveTo(leftC.x, leftC.y);
+    ctx.lineTo(topC.x, topC.y);
+    ctx.lineTo(rightC.x, rightC.y);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+
+    ctx.restore();
+  }
+
+  private drawPortBanner(
+    ctx: CanvasRenderingContext2D,
+    anchor: { readonly x: number; readonly y: number },
+    label: string,
+    kind: 'home' | 'oris',
+    vp: SceneViewport
+  ): void {
+    const pt = worldToScreen(anchor, vp);
+    const s = vp.scale;
+    const fontSize = vp.compact ? 10 : Math.max(10, Math.round(11.5 * s));
+
+    ctx.save();
+    ctx.font = `700 ${fontSize}px system-ui, -apple-system, Segoe UI, sans-serif`;
+    const padX = vp.compact ? 7 : 10;
+    const pillW = ctx.measureText(label).width + padX * 2;
+    const pillH = fontSize + 8;
+
+    // Position clearly away from the ship berth water corridor on both desktop and mobile
+    const bx = kind === 'home' ? pt.x - (vp.compact ? 54 : 44) * s : pt.x + (vp.compact ? 68 : 56) * s;
+    const by = kind === 'home' ? pt.y + (vp.compact ? 34 : 30) * s : pt.y + (vp.compact ? 34 : 28) * s;
+
+    ctx.fillStyle = 'rgba(29, 24, 59, 0.86)';
+    drawRoundedPill(ctx, bx - pillW / 2, by, pillW, pillH, pillH / 2);
+    ctx.fill();
+    ctx.strokeStyle = kind === 'home' ? PALETTE.coral : PALETTE.teal;
+    ctx.lineWidth = 1.25;
+    ctx.stroke();
+
+    ctx.fillStyle = PALETTE.cream;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, bx, by + pillH / 2 + 0.5);
+    ctx.restore();
   }
 }

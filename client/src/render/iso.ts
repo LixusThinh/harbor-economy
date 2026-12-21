@@ -17,6 +17,18 @@ export interface TilePoint {
   tileY: number;
 }
 
+export type ShipMotionPhase = 'docked-home' | 'outbound' | 'docked-oris' | 'inbound';
+
+export interface ShipMotionState {
+  progress: number | null;
+  headingToOris: boolean;
+  phase: ShipMotionPhase;
+  isMoving: boolean;
+  cargoTotal: number;
+  capacity: number | null;
+  cargoRatio: number;
+}
+
 /**
  * Converts isometric grid tile coordinates (tileX, tileY) to screen pixel
  * coordinates (center of the tile diamond). Default tile is 64x32 (2:1, GDD §11.1).
@@ -58,6 +70,22 @@ export function screenToTile(
 }
 
 /**
+ * Resolves the intrinsic heading direction of a single ship snapshot.
+ * - atHome: ready to depart toward Oris (true)
+ * - atOris: ready to return toward Home (false)
+ * - in transit: x === 0 (or null) means outbound to Oris (true), x > 0 means inbound to Home (false)
+ */
+function inferSingleShipHeadingToOris(ship: ShipView | null, fallbackProgress: number): boolean {
+  if (!ship) return fallbackProgress <= 0.5;
+  if (ship.atHome === true) return true;
+  if (ship.atOris === true) return false;
+  if (ship.ticksToArrival !== null && ship.ticksToArrival > 0) {
+    return ship.x === null || ship.x === 0;
+  }
+  return fallbackProgress <= 0.5;
+}
+
+/**
  * Computes normalized ship progress along the Home (0) -> Oris (1) sea lane.
  * Matches sim shipping state:
  * - atHome: 0
@@ -89,6 +117,8 @@ export function computeShipProgress(
 
 /**
  * Linearly interpolates ship route progress between two frames at alpha in [0, 1].
+ * Preserves actual travel direction even when paused on a single snapshot
+ * (where shipA and shipB have identical progress).
  */
 export function interpolateShipProgress(
   shipA: ShipView | null,
@@ -96,7 +126,7 @@ export function interpolateShipProgress(
   alpha: number,
   portDistanceTicks: number
 ): { progress: number | null; headingToOris: boolean } {
-  const clampedAlpha = Math.max(0, Math.min(1, alpha));
+  const clampedAlpha = Number.isFinite(alpha) ? Math.max(0, Math.min(1, alpha)) : 0;
   const pA = computeShipProgress(shipA, portDistanceTicks);
   const pB = computeShipProgress(shipB, portDistanceTicks);
 
@@ -104,19 +134,87 @@ export function interpolateShipProgress(
     return { progress: null, headingToOris: true };
   }
   if (pA === null) {
-    return { progress: pB, headingToOris: true };
+    return {
+      progress: pB,
+      headingToOris: inferSingleShipHeadingToOris(shipB, pB ?? 0),
+    };
   }
   if (pB === null) {
-    return { progress: pA, headingToOris: pA < 0.5 };
+    return {
+      progress: pA,
+      headingToOris: inferSingleShipHeadingToOris(shipA, pA),
+    };
   }
 
   const progress = pA + (pB - pA) * clampedAlpha;
-  let headingToOris = pB >= pA;
+  let headingToOris = pB > pA;
   if (Math.abs(pB - pA) < 1e-6) {
-    // At dock or constant position: point toward destination.
-    headingToOris = pA <= 0.5;
+    // Paused, docked, or constant snapshot: respect actual ship state rather than guessing from progress <= 0.5.
+    headingToOris = inferSingleShipHeadingToOris(shipA, pA);
   }
   return { progress, headingToOris };
+}
+
+/**
+ * Derives full read-only visual motion state for the ship from two adjacent frames.
+ */
+export function resolveShipMotionState(
+  shipA: ShipView | null,
+  shipB: ShipView | null,
+  alpha: number,
+  portDistanceTicks: number
+): ShipMotionState {
+  const { progress, headingToOris } = interpolateShipProgress(
+    shipA,
+    shipB,
+    alpha,
+    portDistanceTicks
+  );
+  const activeShip = shipA ?? shipB;
+  const cargoTotal = activeShip ? Math.max(0, activeShip.cargoTotal) : 0;
+  const capacity = activeShip?.capacity ?? null;
+  const cargoRatio =
+    capacity !== null && capacity > 0 ? Math.max(0, Math.min(1, cargoTotal / capacity)) : cargoTotal > 0 ? 0.5 : 0;
+
+  if (progress === null) {
+    return {
+      progress: null,
+      headingToOris: true,
+      phase: 'docked-home',
+      isMoving: false,
+      cargoTotal,
+      capacity,
+      cargoRatio,
+    };
+  }
+
+  const atHomeDock = progress <= 1e-4 && (shipA?.atHome === true || (shipA?.atHome !== false && progress === 0));
+  const atOrisDock = progress >= 1 - 1e-4 && (shipA?.atOris === true || (shipA?.atOris !== false && progress === 1));
+
+  let phase: ShipMotionPhase;
+  if (atHomeDock && Math.abs((computeShipProgress(shipB, portDistanceTicks) ?? 0) - progress) < 1e-4) {
+    phase = 'docked-home';
+  } else if (atOrisDock && Math.abs((computeShipProgress(shipB, portDistanceTicks) ?? 1) - progress) < 1e-4) {
+    phase = 'docked-oris';
+  } else if (progress <= 1e-4 && headingToOris) {
+    phase = 'docked-home';
+  } else if (progress >= 1 - 1e-4 && !headingToOris) {
+    phase = 'docked-oris';
+  } else {
+    phase = headingToOris ? 'outbound' : 'inbound';
+  }
+
+  const isMoving = progress > 0.005 && progress < 0.995;
+
+  return {
+    progress,
+    headingToOris,
+    phase,
+    isMoving,
+    cargoTotal,
+    capacity,
+    cargoRatio,
+  };
 }
 
 export interface PlacedBuilding {

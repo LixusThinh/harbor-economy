@@ -4,6 +4,7 @@ import {
   computeShipProgress,
   interpolateShipProgress,
   resolveBuildingVisualPositions,
+  resolveShipMotionState,
   screenToTile,
   TILE_HEIGHT,
   TILE_WIDTH,
@@ -99,6 +100,22 @@ describe('ship progress & interpolation', () => {
     expect(retMid.headingToOris).toBe(false);
 
     expect(interpolateShipProgress(null, null, 0.5, 300).progress).toBeNull();
+  });
+
+  it('preserves actual inbound/outbound heading when paused on a single snapshot', () => {
+    const inboundMid: ShipView = { ...baseShip, atHome: false, atOris: false, x: 300, ticksToArrival: 120 };
+    const pausedIn = interpolateShipProgress(inboundMid, inboundMid, 0, 300);
+    expect(pausedIn.progress).toBeCloseTo(0.4, 6);
+    expect(pausedIn.headingToOris).toBe(false);
+
+    const outboundLate: ShipView = { ...baseShip, atHome: false, atOris: false, x: 0, ticksToArrival: 60 };
+    const pausedOut = interpolateShipProgress(outboundLate, outboundLate, 0, 300);
+    expect(pausedOut.progress).toBeCloseTo(0.8, 6);
+    expect(pausedOut.headingToOris).toBe(true);
+
+    const motion = resolveShipMotionState(inboundMid, inboundMid, 0, 300);
+    expect(motion.phase).toBe('inbound');
+    expect(motion.isMoving).toBe(true);
   });
 });
 
