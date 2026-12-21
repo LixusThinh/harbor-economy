@@ -1,0 +1,245 @@
+{
+  "formatVersion": 1,
+  "meta": {
+    "seed": 7,
+    "ticks": 180,
+    "bot": "builder",
+    "every": 60,
+    "startTick": 0,
+    "goldScale": 1000,
+    "dayTicks": 3600,
+    "portDistanceTicks": 300,
+    "items": [
+      { "id": "lua_mi", "name": "Lúa mì", "pBaseMg": 4000, "consumable": false },
+      { "id": "bot_mi", "name": "Bột mì", "pBaseMg": 8000, "consumable": false },
+      { "id": "banh_mi", "name": "Bánh mì", "pBaseMg": 20000, "consumable": true },
+      { "id": "ca", "name": "Cá", "pBaseMg": 10000, "consumable": true }
+    ],
+    "buildings": [
+      { "id": "nong_tra_lua", "name": "Nông trại lúa", "output": "lua_mi", "workerSlots": 2 },
+      { "id": "coi_xay", "name": "Cối xay", "output": "bot_mi", "workerSlots": 2 },
+      { "id": "lo_banh", "name": "Lò bánh", "output": "banh_mi", "workerSlots": 2 },
+      { "id": "ben_ca", "name": "Bến cá", "output": "ca", "workerSlots": 2 }
+    ],
+    "npcs": [
+      { "id": "oris", "name": "Thị trưởng Oris", "role": "Governor" },
+      { "id": "vela", "name": "Thương nhân Vela", "role": "Arbitrageur" }
+    ],
+    "trustBands": [
+      { "min": -100, "max": -70, "label": "Chien tranh kinh te", "priceModifier": 0 },
+      { "min": -70, "max": -30, "label": "Cam van mot phan", "priceModifier": 0.15 },
+      { "min": -30, "max": 0, "label": "Can than", "priceModifier": 0.05 },
+      { "min": 0, "max": 60, "label": "Binh thuong", "priceModifier": 0 },
+      { "min": 60, "max": 80, "label": "Than thiet", "priceModifier": -0.1 },
+      { "min": 80, "max": 101, "label": "Lien minh", "priceModifier": -0.15 }
+    ]
+  },
+  "frames": [
+    {
+      "tick": 0,
+      "hash": "00000001",
+      "view": {
+        "playerGoldMg": 5000000,
+        "playerWorkerCount": 4,
+        "playerWorkerSlotsUsed": 4,
+        "playerFaucetTotalMg": 0,
+        "playerSinkTotalMg": 0,
+        "city": {
+          "population": 200,
+          "level": 1,
+          "treasuryGoldMg": 100000000,
+          "popSatisfiedTicks": 0,
+          "popShortageTicks": 0
+        },
+        "inventory": { "banh_mi": 0, "bot_mi": 0, "ca": 0, "lua_mi": 0 },
+        "buildings": [
+          { "id": "nong_tra_lua", "tileX": 0, "tileY": 0, "workerCount": 1, "progress": 0 },
+          { "id": "coi_xay", "tileX": 1, "tileY": 0, "workerCount": 1, "progress": 0 },
+          { "id": "lo_banh", "tileX": 2, "tileY": 0, "workerCount": 1, "progress": 0 },
+          { "id": "ben_ca", "tileX": 3, "tileY": 0, "workerCount": 1, "progress": 0 }
+        ],
+        "ship": {
+          "id": "ship-1",
+          "x": 0,
+          "y": 0,
+          "cargo": {},
+          "capacity": 50,
+          "atHome": true,
+          "atOris": false,
+          "ticksToArrival": 0
+        },
+        "prices": {
+          "banh_mi": { "stock": 0, "sRef": 720, "displayMg": 20000 },
+          "bot_mi": { "stock": 0, "sRef": 1000, "displayMg": 8000 },
+          "ca": { "stock": 0, "sRef": 576, "displayMg": 10000 },
+          "lua_mi": { "stock": 0, "sRef": 360, "displayMg": 4000 }
+        },
+        "npcs": [
+          { "id": "oris", "trust": 10, "goldMg": 100000000, "ships": 1, "lastInteractionTick": 0 },
+          { "id": "vela", "trust": -28, "goldMg": 50000000, "ships": 3, "lastInteractionTick": 0 }
+        ],
+        "oris": {
+          "treasuryGoldMg": 100000000,
+          "inventory": { "banh_mi": 200, "ca": 100 }
+        },
+        "events": []
+      }
+    },
+    {
+      "tick": 60,
+      "hash": "00000002",
+      "view": {
+        "playerGoldMg": 4780500,
+        "playerWorkerCount": 5,
+        "playerWorkerSlotsUsed": 5,
+        "playerFaucetTotalMg": 120000,
+        "playerSinkTotalMg": 339500,
+        "city": {
+          "population": 200,
+          "level": 1,
+          "treasuryGoldMg": 100000000,
+          "popSatisfiedTicks": 40,
+          "popShortageTicks": 0
+        },
+        "inventory": { "banh_mi": 6, "bot_mi": 2, "ca": 4, "lua_mi": 5 },
+        "buildings": [
+          { "id": "nong_tra_lua", "tileX": 0, "tileY": 0, "workerCount": 2, "progress": 0.5 },
+          { "id": "coi_xay", "tileX": 1, "tileY": 0, "workerCount": 1, "progress": 0.25 },
+          { "id": "lo_banh", "tileX": 2, "tileY": 0, "workerCount": 1, "progress": 0.75 },
+          { "id": "ben_ca", "tileX": 3, "tileY": 0, "workerCount": 1, "progress": 0.1 },
+          { "id": "nong_tra_lua", "tileX": 0, "tileY": 0, "workerCount": 0, "progress": 0 }
+        ],
+        "ship": {
+          "id": "ship-1",
+          "x": 0,
+          "y": 0,
+          "cargo": { "banh_mi": 20 },
+          "capacity": 50,
+          "atHome": false,
+          "atOris": false,
+          "ticksToArrival": 150
+        },
+        "prices": {
+          "banh_mi": { "stock": 6, "sRef": 720, "displayMg": 28500 },
+          "bot_mi": { "stock": 2, "sRef": 1000, "displayMg": 8000 },
+          "ca": { "stock": 4, "sRef": 576, "displayMg": 7500 },
+          "lua_mi": { "stock": 5, "sRef": 360, "displayMg": 4200 }
+        },
+        "npcs": [
+          { "id": "oris", "trust": 65, "goldMg": 99500000, "ships": 1, "lastInteractionTick": 55 },
+          { "id": "vela", "trust": -75, "goldMg": 50000000, "ships": 3, "lastInteractionTick": 50 }
+        ],
+        "oris": {
+          "treasuryGoldMg": 99500000,
+          "inventory": { "banh_mi": 220, "ca": 95 }
+        },
+        "events": [
+          { "tick": 15, "text": "Xay Nong trai lua o tick 15" },
+          { "tick": 55, "text": "Tau roi cang nha o tick 55" }
+        ]
+      }
+    },
+    {
+      "tick": 120,
+      "hash": "00000003",
+      "view": {
+        "playerGoldMg": 5320000,
+        "playerWorkerCount": 6,
+        "playerWorkerSlotsUsed": 6,
+        "playerFaucetTotalMg": 720000,
+        "playerSinkTotalMg": 400000,
+        "city": {
+          "population": 250,
+          "level": 1,
+          "treasuryGoldMg": 99000000,
+          "popSatisfiedTicks": 100,
+          "popShortageTicks": 0
+        },
+        "inventory": { "banh_mi": 18, "bot_mi": 4, "ca": 9, "lua_mi": 10 },
+        "buildings": [
+          { "id": "nong_tra_lua", "tileX": 0, "tileY": 0, "workerCount": 2, "progress": 0.4 },
+          { "id": "coi_xay", "tileX": 1, "tileY": 0, "workerCount": 1, "progress": 0.6 },
+          { "id": "lo_banh", "tileX": 2, "tileY": 0, "workerCount": 2, "progress": 0.2 },
+          { "id": "ben_ca", "tileX": 3, "tileY": 0, "workerCount": 1, "progress": 0.8 }
+        ],
+        "ship": {
+          "id": "ship-1",
+          "x": 300,
+          "y": 0,
+          "cargo": { "banh_mi": 20 },
+          "capacity": 50,
+          "atHome": false,
+          "atOris": true,
+          "ticksToArrival": 0
+        },
+        "prices": {
+          "banh_mi": { "stock": 18, "sRef": 900, "displayMg": 26000 },
+          "bot_mi": { "stock": 4, "sRef": 1000, "displayMg": 8000 },
+          "ca": { "stock": 9, "sRef": 720, "displayMg": 9200 },
+          "lua_mi": { "stock": 10, "sRef": 450, "displayMg": 4800 }
+        },
+        "npcs": [
+          { "id": "oris", "trust": 85, "goldMg": 99000000, "ships": 1, "lastInteractionTick": 120 }
+        ],
+        "oris": {
+          "treasuryGoldMg": 99000000,
+          "inventory": { "banh_mi": 240, "ca": 90 }
+        },
+        "events": [
+          { "tick": 120, "text": "Tau den Oris o tick 120" }
+        ]
+      }
+    },
+    {
+      "tick": 180,
+      "hash": "00000004",
+      "view": {
+        "playerGoldMg": 6125250,
+        "playerWorkerCount": 6,
+        "playerWorkerSlotsUsed": 6,
+        "playerFaucetTotalMg": 1600000,
+        "playerSinkTotalMg": 474750,
+        "city": {
+          "population": 500,
+          "level": 2,
+          "treasuryGoldMg": 99500000,
+          "popSatisfiedTicks": 160,
+          "popShortageTicks": 0
+        },
+        "inventory": { "banh_mi": 30, "bot_mi": 6, "ca": 14, "lua_mi": 15 },
+        "buildings": [
+          { "id": "nong_tra_lua", "tileX": 0, "tileY": 0, "workerCount": 2, "progress": 0.9 },
+          { "id": "coi_xay", "tileX": 1, "tileY": 0, "workerCount": 1, "progress": 0.1 },
+          { "id": "lo_banh", "tileX": 2, "tileY": 0, "workerCount": 2, "progress": 0.5 },
+          { "id": "ben_ca", "tileX": 3, "tileY": 0, "workerCount": 1, "progress": 0.3 }
+        ],
+        "ship": {
+          "id": "ship-1",
+          "x": 300,
+          "y": 0,
+          "cargo": {},
+          "capacity": 50,
+          "atHome": false,
+          "atOris": false,
+          "ticksToArrival": 120
+        },
+        "prices": {
+          "banh_mi": { "stock": 30, "sRef": 1800, "displayMg": 31000 },
+          "bot_mi": { "stock": 6, "sRef": 1000, "displayMg": 7900 },
+          "ca": { "stock": 14, "sRef": 1440, "displayMg": 11500 },
+          "lua_mi": { "stock": 15, "sRef": 900, "displayMg": 5100 }
+        },
+        "npcs": [
+          { "id": "oris", "trust": 90, "goldMg": 99500000, "ships": 1, "lastInteractionTick": 180 }
+        ],
+        "oris": {
+          "treasuryGoldMg": 99500000,
+          "inventory": { "banh_mi": 260, "ca": 85 }
+        },
+        "events": [
+          { "tick": 180, "text": "Thanh pho tang cap 2 o tick 180" }
+        ]
+      }
+    }
+  ]
+}
