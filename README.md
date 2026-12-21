@@ -4,6 +4,10 @@
 
 **Harbor Economy** là game xây dựng thành phố cảng và quản lý kinh tế. Từ ruộng lúa mì đến bến tàu, bạn quyết định xây gì, thuê bao nhiêu người và dành bao nhiêu hàng cho chuyến biển kế tiếp.
 
+**[▶ Play Demo — Chuyến tàu đầu tiên đến Oris](https://lixusthinh.github.io/harbor-economy/)** · Chơi ngay trên trình duyệt, không cần đăng nhập.
+
+Cảng có 200 dân và 50 ổ bánh. Thử chở 20 ổ đến Oris, bán hàng rồi quay về. Chơi lại với 50 ổ và so sánh số vàng cùng lượng bánh còn trong kho. Chọn **30×** để đi mỗi chiều trong khoảng 10 giây.
+
 ## Chuyến tàu đi Oris
 
 Giả sử cảng nhà có 200 dân, 120 ổ bánh trong kho và một lò bánh vừa bắt đầu mẻ mới. Mỗi tick là một giây trong mô phỏng. Tàu mất 600 tick để đi Oris rồi quay về. Bạn cho chất đầy tàu.
