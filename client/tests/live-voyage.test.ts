@@ -1,3 +1,5 @@
+import { resolveBuildingVisualPositions } from '../src/render/iso';
+import { analyzeLaneClearance, buildAllSceneObstacles, HOME_COLS, HOME_ROWS } from '../src/render/sceneGeometry';
 import { expect, it } from 'vitest';
 import { createSession, prepareTradeState } from '../src/engine';
 import { Voyage } from '../src/demo/voyage';
@@ -34,3 +36,14 @@ it('replays the live voyage through UI actions, including a split sale', () => {
   expect(run(20,5)).toBe(hash);
   expect(run(50,30)).not.toBe(hash);
 }, 20000);
+
+it('keeps both lanes clear of obstacles on the live demo map', () => {
+  const { buildings } = new Voyage(createSession).frame;
+  const placed = resolveBuildingVisualPositions(buildings, HOME_COLS, HOME_ROWS);
+  const obstacles = buildAllSceneObstacles(placed);
+  for (const outbound of [true, false]) {
+    const result = analyzeLaneClearance(outbound, obstacles, 600);
+    expect(result.overlaps).toBe(false);
+    expect(result.minDistance).toBeGreaterThanOrEqual(8);
+  }
+});
